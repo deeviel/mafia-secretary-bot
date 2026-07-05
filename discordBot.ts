@@ -304,8 +304,8 @@ export async function ensureVoiceConnectionReady(
       debugLog(
         `Waiting for Voice Connection to become READY in channel "${channel.name}"...`,
       );
-      // Standard 10s wait for GCP Cloud Run / Sandbox networks
-      await entersState(connection, VoiceConnectionStatus.Ready, 10000);
+      // Wait for UDP IP discovery
+      await entersState(connection, VoiceConnectionStatus.Ready, 15000);
       debugLog(`Voice Connection is now READY in channel "${channel.name}"`);
       return true;
     } catch (err: any) {
@@ -363,7 +363,7 @@ export async function ensureVoiceConnectionReady(
       });
 
       try {
-        await entersState(newConnection, VoiceConnectionStatus.Ready, 10000);
+        await entersState(newConnection, VoiceConnectionStatus.Ready, 15000);
         debugLog(
           `[Self-Healing SUCCESS] Retried connection succeeded! Voice is now READY.`,
         );
@@ -431,7 +431,7 @@ export function playNext(guildId: string, player: any, connection: any) {
           (guildAudioQueues.get(guildId) || []).length === 0
         ) {
           debugLog(
-            `Guild ${guildId} idle for 5 minutes, disconnecting bot from voice...`,
+            `Guild ${guildId} idle for 4 hours, disconnecting bot from voice...`,
           );
           try {
             connection.destroy();
@@ -441,8 +441,8 @@ export function playNext(guildId: string, player: any, connection: any) {
         }
         guildIdleTimeouts.delete(guildId);
       },
-      5 * 60 * 1000,
-    ); // 5 minutes
+      4 * 60 * 60 * 1000,
+    ); // 4 hours
 
     guildIdleTimeouts.set(guildId, newTimeout);
     return;
