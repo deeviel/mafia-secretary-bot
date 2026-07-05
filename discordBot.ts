@@ -247,35 +247,17 @@ export async function ensureVoiceConnectionReady(
       connection._hasListeners = true;
 
       connection.on("error", (err: any) => {
-        debugLog(
-          `[Voice Connection Error Handled] Guild ${guildId} encountered connection or IP discovery issue: ${err.message}`,
-        );
+        if (!err.message?.includes("Cannot perform IP discovery - socket closed")) {
+          debugLog(
+            `[Voice Connection Error Handled] Guild ${guildId} encountered connection or IP discovery issue: ${err.message}`,
+          );
+        }
       });
 
       connection.on("stateChange", (oldState: any, newState: any) => {
         debugLog(
           `[Voice Connection State Change] Guild ${guildId}: ${oldState.status} -> ${newState.status}`,
         );
-
-        const oldNetworking = Reflect.get(oldState, "networking");
-        const newNetworking = Reflect.get(newState, "networking");
-
-        const networkStateChangeHandler = (
-          oldNetworkState: any,
-          newNetworkState: any,
-        ) => {
-          const newUdp = Reflect.get(newNetworkState, "udp");
-          clearInterval(newUdp?.keepAliveInterval);
-        };
-
-        if (oldNetworking !== newNetworking) {
-          if (oldNetworking) {
-            oldNetworking.off("stateChange", networkStateChangeHandler);
-          }
-          if (newNetworking) {
-            newNetworking.on("stateChange", networkStateChangeHandler);
-          }
-        }
       });
 
       connection.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -312,7 +294,8 @@ export async function ensureVoiceConnectionReady(
       const errStr = String(err.message || err);
       if (
         !errStr.includes("The operation was aborted") &&
-        !errStr.includes("destroyed")
+        !errStr.includes("destroyed") &&
+        !errStr.includes("Cannot perform IP discovery - socket closed")
       ) {
         debugLog(
           `[Voice Connection Stalled] Connection failed to reach READY status. Current state: "${connection.state.status}". Error: ${err.message}`,
@@ -351,9 +334,11 @@ export async function ensureVoiceConnectionReady(
       });
 
       newConnection.on("error", (err: any) => {
-        debugLog(
-          `[Voice Connection Retry Error Handled] Guild ${guildId} encountered connection or IP discovery issue: ${err.message}`,
-        );
+        if (!err.message?.includes("Cannot perform IP discovery - socket closed")) {
+          debugLog(
+            `[Voice Connection Retry Error Handled] Guild ${guildId} encountered connection or IP discovery issue: ${err.message}`,
+          );
+        }
       });
 
       newConnection.on("stateChange", (oldState: any, newState: any) => {
@@ -420,7 +405,7 @@ export function playNext(guildId: string, player: any, connection: any) {
   if (queue.length === 0) {
     guildIsPlaying.set(guildId, false);
     debugLog(
-      `Queue empty for guild ${guildId}, scheduling disconnect in 5 minutes if idle...`,
+      `Queue empty for guild ${guildId}, scheduling disconnect in 1 minute if idle...`,
     );
 
     const newTimeout = setTimeout(
@@ -431,7 +416,7 @@ export function playNext(guildId: string, player: any, connection: any) {
           (guildAudioQueues.get(guildId) || []).length === 0
         ) {
           debugLog(
-            `Guild ${guildId} idle for 4 hours, disconnecting bot from voice...`,
+            `Guild ${guildId} idle for 1 minute, disconnecting bot from voice...`,
           );
           try {
             connection.destroy();
@@ -441,8 +426,8 @@ export function playNext(guildId: string, player: any, connection: any) {
         }
         guildIdleTimeouts.delete(guildId);
       },
-      4 * 60 * 60 * 1000,
-    ); // 4 hours
+      60 * 1000,
+    ); // 1 minute
 
     guildIdleTimeouts.set(guildId, newTimeout);
     return;
@@ -536,7 +521,7 @@ export const cachedSpeechPathsBot1 = new Map<string, string>();
 export const cachedSpeechPathsBot2 = new Map<string, string>();
 
 export async function preCacheSpeechSounds(): Promise<void> {
-  debugLog("Loading pre-generated Gemini TTS alert sounds for Bot 1 and Bot 2...");
+  debugLog("Loading pre-generated Google TTS alert sounds for Bot 1 and Bot 2...");
   for (const item of cacheList) {
     const targetPath1 = path.join(
       process.cwd(),
