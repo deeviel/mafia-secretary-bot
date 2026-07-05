@@ -4,10 +4,10 @@ import fs from "fs";
 import dotenv from "dotenv";
 
 import { createServer as createViteServer } from "vite";
-import { initDiscordBot, initDiscordBot2, getAvailableVoiceChannels, isDiscordConnected, isDiscordConnected2, stopDiscordBot, stopDiscordBot2, transferVoiceMembers, client, client2 } from "./discordBot.js";
+import { initDiscordBot, initDiscordBot2, getAvailableVoiceChannels, isDiscordConnected, isDiscordConnected2, stopDiscordBot, stopDiscordBot2, transferVoiceMembers, client, client2, testVoice, testWarningSound } from "./discordBot.js";
 import { ScheduledEvent } from "./src/hooks/useSchedule.js";
 
-dotenv.config();
+dotenv.config({ override: true });
 
 process.on('uncaughtException', (err: any) => {
   const errStr = err ? (err.message || String(err)) : '';
@@ -15,6 +15,7 @@ process.on('uncaughtException', (err: any) => {
     console.log(`[Voice Connection Diagnostics] Handled anticipated Voice Connection uncaught exception cleanly (UDP IP discovery restricted inside Google Cloud Run/Sandbox environment).`);
     return;
   }
+  if (errStr.includes("EPIPE")) return;
   console.error('UNCAUGHT EXCEPTION:', err);
 });
 process.on('unhandledRejection', (reason: any, promise) => {
@@ -36,7 +37,7 @@ export const globalSchedule: { events: ScheduledEvent[] } = {
 };
 
 export const globalSettings: any = {
-  warnings: [30, 15, 5, 1], // Notification minutes
+  warnings: [35, 30, 15, 5, 1], // Notification minutes
   voiceCountdown: true,      // 10s countdown
   timezone: "Asia/Manila",
   voiceLang: "en",
@@ -87,7 +88,7 @@ function savePrefs() {
 
 async function startServer() {
   const app = express();
-  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+  const PORT = 3000;
   
   app.use(express.json({ limit: '50mb' }));
 
@@ -295,7 +296,6 @@ async function startServer() {
 
   app.post("/api/discord/test", async (req, res) => {
     try {
-      const { testVoice } = await import("./discordBot.js");
       const { channelId, lang, botNum } = req.body;
       if (!channelId) return res.status(400).json({ error: "Missing channelId" });
       
@@ -310,7 +310,6 @@ async function startServer() {
 
   app.post("/api/discord/test-warning-sound", async (req, res) => {
     try {
-      const { testWarningSound } = await import("./discordBot.js");
       const { channelId, fileName, volume, botNum } = req.body;
       if (!channelId) return res.status(400).json({ error: "Missing channelId" });
       if (!fileName) return res.status(400).json({ error: "Missing fileName" });

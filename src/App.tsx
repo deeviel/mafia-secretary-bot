@@ -18,7 +18,9 @@ const DISCORD_VOICE_ACCENTS = [
   { value: 'en-AU', label: '🇦🇺 AU English (Australia)' },
   { value: 'en-CA', label: '🇨🇦 CA English (Canada)' },
   { value: 'en-IN', label: '🇮🇳 IN English (India)' },
-  { value: 'tl', label: '🇵🇭 Tagalog / Filipino (Philippines)' }
+  { value: 'tl', label: '🇵🇭 Tagalog / Filipino (Philippines)' },
+  { value: 'qwen', label: '🤖 Qwen TTS (Alibaba Generative Audio)' },
+  { value: 'samantha', label: '👩 Samantha (Apple Natural English)' }
 ];
 
 const format12Hour = (timeStr: string) => {
@@ -34,7 +36,7 @@ const format12Hour = (timeStr: string) => {
 export default function App() {
   const [events, setEvents] = useState<ScheduledEvent[]>([]);
   const [voiceCountdown, setVoiceCountdown] = useState(true);
-  const [warnings, setWarnings] = useState<number[]>([30, 15, 5, 1]);
+  const [warnings, setWarnings] = useState<number[]>([35, 30, 15, 5, 1]);
   const [logs, setLogs] = useState<{ id: string; time: string; msg: string }[]>([]);
   const [timezone, setTimezone] = useState<string>('Asia/Manila');
   
@@ -745,11 +747,10 @@ export default function App() {
                           onChange={e => {
                             const val = e.target.value;
                             if (val) {
-                              const lang = voices.find(v => v.uri === selectedVoice)?.lang || 'en';
                               fetch('/api/discord/test', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ channelId: val, lang: lang, botNum: 1 })
+                                body: JSON.stringify({ channelId: val, lang: voiceLang, botNum: 1 })
                               }).then(async res => {
                                 const data = await res.json();
                                 if (!res.ok) showToast("Failed: " + data.error, "error");
@@ -914,11 +915,10 @@ export default function App() {
                           onChange={e => {
                             const val = e.target.value;
                             if (val) {
-                              const lang = voices.find(v => v.uri === selectedVoice)?.lang || 'en';
                               fetch('/api/discord/test', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ channelId: val, lang: lang, botNum: 2 })
+                                body: JSON.stringify({ channelId: val, lang: voiceLang, botNum: 2 })
                               }).then(async res => {
                                 const data = await res.json();
                                 if (!res.ok) showToast("Failed: " + data.error, "error");

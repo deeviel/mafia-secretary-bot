@@ -52,6 +52,7 @@ process.on("uncaughtException", (err: any) => {
     );
     return;
   }
+  if (errStr.includes("EPIPE") || (err && err.code === "EPIPE")) return; // Ignore EPIPE from closed streams
   debugLog(`Uncaught Exception: ${err}`);
 });
 
@@ -415,6 +416,7 @@ export function playNext(guildId: string, player: any, connection: any) {
   }
 
   const queue = guildAudioQueues.get(guildId) || [];
+  debugLog(`playNext called for guild ${guildId}. Queue length: ${queue.length}`);
   if (queue.length === 0) {
     guildIsPlaying.set(guildId, false);
     debugLog(
@@ -449,8 +451,11 @@ export function playNext(guildId: string, player: any, connection: any) {
   guildIsPlaying.set(guildId, true);
   const nextItem = queue.shift();
   try {
+    debugLog(`Creating resource for guild ${guildId}...`);
     const resource = nextItem!.createResource();
+    debugLog(`Calling player.play(resource) for guild ${guildId}...`);
     player.play(resource);
+    debugLog(`player.play() successful for guild ${guildId}.`);
     if (nextItem!.onStart) {
       nextItem!.onStart(player);
     }
@@ -472,6 +477,10 @@ export function getOrCreateGuildPlayer(guildId: string, connection: any) {
     player.on("error", (error: any) => {
       debugLog(`Persistent Player error on guild ${guildId}: ${error.message}`);
       playNext(guildId, player, connection);
+    });
+
+    player.on("stateChange", (oldState: any, newState: any) => {
+      debugLog(`Persistent Player State for guild ${guildId}: ${oldState.status} -> ${newState.status}`);
     });
 
     player.on(AudioPlayerStatus.Idle, () => {
@@ -516,36 +525,42 @@ const cacheList = [
   { key: "3", text: "3" },
   { key: "2", text: "2" },
   { key: "1", text: "1" },
+  { key: "warn-30", text: "Reminder: Event starts in 30 minutes." },
+  { key: "warn-15", text: "Reminder: Event starts in 15 minutes." },
+  { key: "warn-5", text: "Reminder: Event starts in 5 minutes." },
+  { key: "warn-1", text: "Reminder: Event starts in 1 minute." },
   { key: "clear-comms", text: "Clear comms and chat and get that win." },
 ];
 
-const cachedSpeechPaths = new Map<string, string>();
+export const cachedSpeechPathsBot1 = new Map<string, string>();
+export const cachedSpeechPathsBot2 = new Map<string, string>();
 
 export async function preCacheSpeechSounds(): Promise<void> {
-  debugLog("Pre-caching standard alert sounds...");
+  debugLog("Loading pre-generated Gemini TTS alert sounds for Bot 1 and Bot 2...");
   for (const item of cacheList) {
-    const targetPath = path.join(process.cwd(), `sound-cache-${item.key}.mp3`);
-    cachedSpeechPaths.set(item.key, targetPath);
+    const targetPath1 = path.join(
+      process.cwd(),
+      "assets",
+      "audio",
+      "bot1",
+      `${item.key}.wav`,
+    );
+    const targetPath2 = path.join(
+      process.cwd(),
+      "assets",
+      "audio",
+      "bot2",
+      `${item.key}.wav`,
+    );
 
-    if (fs.existsSync(targetPath)) {
-      const stats = fs.statSync(targetPath);
-      if (stats.size > 100) {
-        continue;
-      }
+    cachedSpeechPathsBot1.set(item.key, targetPath1);
+    cachedSpeechPathsBot2.set(item.key, targetPath2);
+
+    if (!fs.existsSync(targetPath1)) {
+      debugLog(`Warning: Missing pre-generated audio for Bot 1: ${targetPath1}`);
     }
-
-    try {
-      const url = getAudioUrl(item.text);
-      const res = await fetch(url);
-      if (res.ok) {
-        const arrayBuf = await res.arrayBuffer();
-        fs.writeFileSync(targetPath, Buffer.from(arrayBuf));
-        debugLog(`Pre-cached speech voice: "${item.text}" to ${targetPath}`);
-      } else {
-        debugLog(`Failed to pre-cache "${item.text}" with code ${res.status}`);
-      }
-    } catch (e: any) {
-      debugLog(`Error pre-caching speech "${item.text}": ${e.message}`);
+    if (!fs.existsSync(targetPath2)) {
+      debugLog(`Warning: Missing pre-generated audio for Bot 2: ${targetPath2}`);
     }
   }
 
@@ -576,16 +591,22 @@ async function playLocalFileInChannelForClient(
   }
 
   const initialConnection = getOrCreateVoiceConnection(channel, group);
+  debugLog(`Calling ensureVoiceConnectionReady for group ${group}`);
   const isReady = await ensureVoiceConnectionReady(initialConnection, channel, group);
+  debugLog(`ensureVoiceConnectionReady returned ${isReady}`);
   if (!isReady) {
     return;
   }
 
+  const resolvedGroup = group || "default";
   // Refetch connection after await because self-healing might have recreated it
-  const connection = getVoiceConnection(channel.guild.id, group);
+  const connection = getVoiceConnection(channel.guild.id, resolvedGroup) || initialConnection;
   if (!connection) {
+    debugLog(`Early return in playLocalFileInChannelForClient: getVoiceConnection returned null for group ${resolvedGroup}`);
     return;
   }
+  
+  debugLog(`Connection state before queueing: ${connection.state.status}`);
 
   if (options?.clearQueue && options.requestId) {
     if (latestClearQueueRequests.get(connectionKey) !== options.requestId) {
@@ -599,44 +620,15 @@ async function playLocalFileInChannelForClient(
   const guildId = channel.guild.id;
   const player = getOrCreateGuildPlayer(connectionKey, connection);
 
-  let botFilePath = filePath;
-  const botSuffix = group || "bot1";
-  try {
-    const ext = path.extname(filePath);
-    const base = path.basename(filePath, ext);
-    const dir = path.dirname(filePath);
-    const targetCopy = path.join(dir, `${base}_${botSuffix}${ext}`);
-    
-    let needCopy = true;
-    if (fs.existsSync(targetCopy)) {
-      const origStats = fs.statSync(filePath);
-      const copyStats = fs.statSync(targetCopy);
-      if (origStats.size === copyStats.size) {
-        needCopy = false;
-      }
-    }
-    if (needCopy) {
-      fs.copyFileSync(filePath, targetCopy);
-      debugLog(`Created bot-specific audio copy for ${botSuffix}: ${targetCopy}`);
-    }
-    botFilePath = targetCopy;
-  } catch (e: any) {
-    debugLog(`Failed to create bot-specific copy for ${filePath}: ${e.message}`);
-  }
-
-  const createResource = () => {
-    const resource = createAudioResource(botFilePath, {
-      inputType: StreamType.Arbitrary,
-    });
-    return resource;
-  };
-
   let queue = guildAudioQueues.get(connectionKey) || [];
   if (options?.clearQueue) {
     queue = [];
   }
   queue.push({
-    createResource,
+    createResource: () => {
+      const resource = createAudioResource(filePath);
+      return resource;
+    },
     onStart: (p: any) => {
       if (options?.maxDurationSec) {
         setTimeout(() => {
@@ -651,10 +643,16 @@ async function playLocalFileInChannelForClient(
 
   lastAudioPlayTime = Date.now();
 
+  debugLog(`Checking if we need to call playNext. clearQueue: ${options?.clearQueue}, player status: ${player.state.status}, guildIsPlaying: ${guildIsPlaying.get(connectionKey)}`);
+
   if (options?.clearQueue && player.state.status !== AudioPlayerStatus.Idle) {
+    debugLog(`Stopping current audio due to clearQueue...`);
     player.stop(); // Stops current audio, triggering Idle event which plays the next item
   } else if (!guildIsPlaying.get(connectionKey)) {
+    debugLog(`Calling playNext manually...`);
     playNext(connectionKey, player, connection);
+  } else {
+    debugLog(`Not calling playNext because guildIsPlaying is ${guildIsPlaying.get(connectionKey)}`);
   }
 }
 
@@ -780,12 +778,23 @@ export async function transferVoiceMembers(
           state.member ||
           (await guild.members.fetch(memberId).catch(() => null));
         if (member) {
+          if (!member.voice || !member.voice.channelId) {
+            debugLog(`Skipping transfer for member ${memberId}: not currently connected to voice.`);
+            continue;
+          }
+          if (member.voice.channelId === targetChannelId) {
+            continue;
+          }
           await member.voice.setChannel(targetChannelId);
           movedCount++;
         }
       } catch (err: any) {
-        debugLog(`Failed to move member ${memberId}: ${err.message}`);
-        failedCount++;
+        if (err.message && err.message.includes("Target user is not connected to voice")) {
+          debugLog(`Member ${memberId} is no longer connected to voice, skipping transfer.`);
+        } else {
+          debugLog(`Failed to move member ${memberId}: ${err.message}`);
+          failedCount++;
+        }
       }
     }
   }
@@ -1288,7 +1297,8 @@ export async function initDiscordBot2(
 
 // Ensure clean audio URL fetching via google-tts-api
 function getAudioUrl(text: string) {
-  return googleTTS.getAudioUrl(text, {
+  const safeText = text.length > 200 ? text.substring(0, 197) + "..." : text;
+  return googleTTS.getAudioUrl(safeText, {
     lang: "en",
     slow: false,
     host: "https://translate.google.com",
@@ -1613,11 +1623,15 @@ export async function playAudioInVoiceChannels(
 
   // Clean and map language code
   let resolvedLang = lang ? lang.toLowerCase().replace("_", "-") : "en";
+
+  if (resolvedLang === "qwen" || resolvedLang === "samantha") {
+    resolvedLang = "en";
+  }
+
   if (resolvedLang === "fil") {
     resolvedLang = "tl";
   }
 
-  // Auto-detect Tagalog/Taglish or enforce 'tl' if explicitly selected or detected
   if (
     !disableAutoDetect &&
     (resolvedLang.startsWith("tl") ||
@@ -1659,9 +1673,11 @@ export async function playAudioInVoiceChannels(
     `Requested TTS broadcast for text: "${text}" into channels: ${channelIds.join(", ")} with resolved lang: "${resolvedLang}"`,
   );
 
-  let audioBuffer: Buffer;
+  let tempFilePath: string;
   try {
-    const url = googleTTS.getAudioUrl(spokenText, {
+    // Google TTS API has a strict 200 character limit
+    const safeSpokenText = spokenText.length > 200 ? spokenText.substring(0, 197) + "..." : spokenText;
+    const url = googleTTS.getAudioUrl(safeSpokenText, {
       lang: resolvedLang,
       slow: false,
       host: "https://translate.google.com",
@@ -1676,14 +1692,25 @@ export async function playAudioInVoiceChannels(
       );
     }
     const arrayBuffer = await response.arrayBuffer();
-    audioBuffer = Buffer.from(arrayBuffer);
+    tempFilePath = path.join(process.cwd(), `tts-temp-${Date.now()}-${Math.random().toString(36).substring(7)}.mp3`);
+    fs.writeFileSync(tempFilePath, Buffer.from(arrayBuffer));
     debugLog(
-      `Successfully downloaded TTS file. Size: ${audioBuffer.byteLength} bytes. Streaming directly in-memory.`,
+      `Successfully downloaded TTS file. Size: ${arrayBuffer.byteLength} bytes. Saved to ${tempFilePath}`,
     );
+
+    // Clean up temp file after 60 seconds to ensure playback has finished
+    setTimeout(() => {
+      try {
+        if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+      } catch (e) {}
+    }, 60000);
   } catch (err: any) {
-    debugLog(`CRITICAL - TTS Download failed: ${err.message}`);
+    debugLog(`CRITICAL - TTS Generation/Download failed: ${err.message}`);
     return;
   }
+
+  const reqId = Date.now() + Math.random();
+  const passedOptions = { ...options, requestId: reqId };
 
   for (const channelId of channelIds) {
     // Determine which client and group key to use
@@ -1713,16 +1740,11 @@ export async function playAudioInVoiceChannels(
       continue;
     }
 
-    const reqId = Date.now() + Math.random();
-    if (options?.clearQueue) {
-      latestClearQueueRequests.set(`${channelId}_${clientName}`, reqId);
-    }
-
     (async () => {
       try {
         let channel = selectedClient!.channels.cache.get(channelId);
         if (!channel) {
-          channel = await selectedClient!.channels.fetch(channelId);
+          channel = await selectedClient!.channels.fetch(channelId).catch(() => null);
         }
 
         if (
@@ -1740,65 +1762,13 @@ export async function playAudioInVoiceChannels(
           return;
         }
 
-        const initialConnection = getOrCreateVoiceConnection(channel, group);
-        const isReady = await ensureVoiceConnectionReady(
-          initialConnection,
+        await playLocalFileInChannelForClient(
+          selectedClient!,
           channel,
+          tempFilePath,
           group,
+          passedOptions,
         );
-        if (!isReady) {
-          return;
-        }
-
-        const connection = getVoiceConnection(channel.guild.id, group);
-        if (!connection) {
-          return;
-        }
-
-        if (
-          options?.clearQueue &&
-          latestClearQueueRequests.get(`${channelId}_${clientName}`) !== reqId
-        ) {
-          debugLog(
-            `Skipping outdated TTS playback (superseded by newer clearQueue request)`,
-          );
-          return;
-        }
-
-        const guildId = channel.guild.id;
-        const connectionKey = group ? `${guildId}_${group}` : guildId;
-        const player = getOrCreateGuildPlayer(connectionKey, connection);
-
-        const createResource = () => {
-          debugLog(
-            `Streaming buffered audio directly in-memory to persistent voice player.`,
-          );
-          const stream = Readable.from(audioBuffer);
-          return createAudioResource(stream, {
-            inputType: StreamType.Arbitrary,
-          });
-        };
-
-        let queue = guildAudioQueues.get(connectionKey) || [];
-        if (options?.clearQueue) {
-          queue = [];
-        }
-        queue.push({ createResource });
-        guildAudioQueues.set(connectionKey, queue);
-
-        lastAudioPlayTime = Date.now();
-        debugLog(
-          `Play queued on persistent player for client group "${group || "bot1"}" in channel: ${channel.name}`,
-        );
-
-        if (
-          options?.clearQueue &&
-          player.state.status !== AudioPlayerStatus.Idle
-        ) {
-          player.stop();
-        } else if (!guildIsPlaying.get(connectionKey)) {
-          playNext(connectionKey, player, connection);
-        }
       } catch (error: any) {
         debugLog(
           `Failed during execution of playAudio in channel ${channelId}: ${error.message}`,
@@ -2021,134 +1991,149 @@ function startScheduleLoop(
       lastAutoJoinTime = now;
 
       // Bot 1 (Main Bot) Connection Logic
-      let shouldBeConnected1 = false;
-      let targetConnectionChannels1: string[] = [];
+      if (botNum === 1) {
+        let shouldBeConnected1 = false;
+        let targetConnectionChannels1: string[] = [];
 
-      if (nextEvent) {
-        const warnMins = globalSettings.warnings || [];
-        const maxWarn = warnMins.length > 0 ? Math.max(...warnMins) : 30;
+        if (nextEvent) {
+          const warnMins = globalSettings.warnings || [];
+          const maxWarn = warnMins.length > 0 ? Math.max(...warnMins) : 30;
+          const connectMins = Math.max(maxWarn + 2, 35);
 
-        if (minsLeft <= maxWarn + 2 && minsLeft >= -5) {
+          if (minsLeft <= connectMins && minsLeft >= -5) {
+            shouldBeConnected1 = true;
+          }
+
+          if (shouldBeConnected1) {
+            targetConnectionChannels1 = nextEvent.channelIds || [];
+            if (
+              targetConnectionChannels1.length === 0 &&
+              process.env.DISCORD_VOICE_CHANNEL_ID
+            ) {
+              targetConnectionChannels1 = [process.env.DISCORD_VOICE_CHANNEL_ID];
+            }
+          }
+        }
+
+        // Keep bot 1 connected if active queues
+        let hasActiveQueues1 = false;
+        for (const [key, isPlay] of guildIsPlaying.entries()) {
+          if (!key.endsWith("_bot2") && isPlay) {
+            hasActiveQueues1 = true;
+            break;
+          }
+        }
+        if (hasActiveQueues1 || now - lastAudioPlayTime < 15 * 1000) {
           shouldBeConnected1 = true;
         }
 
-        if (shouldBeConnected1) {
-          targetConnectionChannels1 = nextEvent.channelIds || [];
-          if (
-            targetConnectionChannels1.length === 0 &&
-            process.env.DISCORD_VOICE_CHANNEL_ID
-          ) {
-            targetConnectionChannels1 = [process.env.DISCORD_VOICE_CHANNEL_ID];
-          }
-        }
-      }
-
-      // Keep bot 1 connected if active queues
-      let hasActiveQueues1 = false;
-      for (const [key, isPlay] of guildIsPlaying.entries()) {
-        if (!key.endsWith("_bot2") && isPlay) hasActiveQueues1 = true;
-      }
-      if (hasActiveQueues1 || now - lastAudioPlayTime < 5 * 60 * 1000) {
-        shouldBeConnected1 = true;
-      }
-
-      if (client && client.isReady()) {
-        if (shouldBeConnected1 && targetConnectionChannels1.length > 0) {
-          targetConnectionChannels1.forEach((channelId) => {
-            client?.channels
-              .fetch(channelId)
-              .then(async (channel) => {
-                if (
-                  channel &&
-                  (channel.type === ChannelType.GuildVoice ||
-                    channel.type === ChannelType.GuildStageVoice ||
-                    (typeof channel.isVoiceBased === "function" &&
-                      channel.isVoiceBased()))
-                ) {
-                  const connection = getOrCreateVoiceConnection(channel);
-                  await ensureVoiceConnectionReady(connection, channel).catch(
-                    () => {},
-                  );
-                }
-              })
-              .catch(() => {});
-          });
-        } else {
-          // Disconnect Bot 1 from any guilds we joined if we shouldn't be connected
-          for (const connectionKey of activeGuildIds) {
-            if (!connectionKey.endsWith("_bot2")) {
-              try {
-                const conn = getVoiceConnection(connectionKey);
-                if (conn) conn.destroy();
-              } catch (e) {}
-              activeGuildIds.delete(connectionKey);
+        if (client && client.isReady()) {
+          if (shouldBeConnected1) {
+            if (targetConnectionChannels1.length > 0) {
+              targetConnectionChannels1.forEach((channelId) => {
+                client?.channels
+                  .fetch(channelId)
+                  .then(async (channel) => {
+                    if (
+                      channel &&
+                      (channel.type === ChannelType.GuildVoice ||
+                        channel.type === ChannelType.GuildStageVoice ||
+                        (typeof channel.isVoiceBased === "function" &&
+                          channel.isVoiceBased()))
+                    ) {
+                      const connection = getOrCreateVoiceConnection(channel);
+                      await ensureVoiceConnectionReady(connection, channel).catch(
+                        () => {},
+                      );
+                    }
+                  })
+                  .catch(() => {});
+              });
+            }
+          } else {
+            // Disconnect Bot 1 from any guilds we joined if we shouldn't be connected
+            for (const connectionKey of activeGuildIds) {
+              if (!connectionKey.endsWith("_bot2")) {
+                try {
+                  const conn = getVoiceConnection(connectionKey);
+                  if (conn) conn.destroy();
+                } catch (e) {}
+                activeGuildIds.delete(connectionKey);
+              }
             }
           }
         }
       }
 
       // Bot 2 (Secondary Bot) Connection Logic
-      let shouldBeConnected2 = false;
-      let targetConnectionChannels2: string[] = [];
+      if (botNum === 2) {
+        let shouldBeConnected2 = false;
+        let targetConnectionChannels2: string[] = [];
 
-      if (nextEvent) {
-        const warnMins = globalSettings.warnings || [];
-        const maxWarn = warnMins.length > 0 ? Math.max(...warnMins) : 30;
+        if (nextEvent) {
+          const warnMins = globalSettings.warnings || [];
+          const maxWarn = warnMins.length > 0 ? Math.max(...warnMins) : 30;
 
-        // Connect starting from max warning plus 2 mins, up until exactly 5 mins after starting
-        if (minsLeft <= maxWarn + 2 && minsLeft > -5) {
+          // Connect starting from max warning plus 2 mins, up until exactly 5 mins after starting
+          if (minsLeft <= maxWarn + 2 && minsLeft > -5) {
+            shouldBeConnected2 = true;
+          }
+
+          if (shouldBeConnected2) {
+            targetConnectionChannels2 = nextEvent.bot2ChannelIds || [];
+          }
+        }
+
+        let hasActiveQueues2 = false;
+        for (const [key, isPlay] of guildIsPlaying.entries()) {
+          if (key.endsWith("_bot2") && isPlay) {
+            hasActiveQueues2 = true;
+            break;
+          }
+        }
+        if (hasActiveQueues2 || now - lastAudioPlayTime < 15 * 1000) {
           shouldBeConnected2 = true;
         }
 
-        if (shouldBeConnected2) {
-          targetConnectionChannels2 = nextEvent.bot2ChannelIds || [];
-        }
-      }
-
-      let hasActiveQueues2 = false;
-      for (const [key, isPlay] of guildIsPlaying.entries()) {
-        if (key.endsWith("_bot2") && isPlay) hasActiveQueues2 = true;
-      }
-      if (hasActiveQueues2) {
-        shouldBeConnected2 = true;
-      }
-
-      if (client2 && client2.isReady()) {
-        if (shouldBeConnected2 && targetConnectionChannels2.length > 0) {
-          targetConnectionChannels2.forEach((channelId) => {
-            client2?.channels
-              .fetch(channelId)
-              .then(async (channel) => {
-                if (
-                  channel &&
-                  (channel.type === ChannelType.GuildVoice ||
-                    channel.type === ChannelType.GuildStageVoice ||
-                    (typeof channel.isVoiceBased === "function" &&
-                      channel.isVoiceBased()))
-                ) {
-                  const connection = getOrCreateVoiceConnection(
-                    channel,
-                    "bot2",
-                  );
-                  await ensureVoiceConnectionReady(
-                    connection,
-                    channel,
-                    "bot2",
-                  ).catch(() => {});
-                }
-              })
-              .catch(() => {});
-          });
-        } else {
-          // Disconnect Bot 2 from any guilds we joined if we shouldn't be connected
-          for (const connectionKey of activeGuildIds) {
-            if (connectionKey.endsWith("_bot2")) {
-              try {
-                const guildId = connectionKey.replace("_bot2", "");
-                const conn = getVoiceConnection(guildId, "bot2");
-                if (conn) conn.destroy();
-              } catch (e) {}
-              activeGuildIds.delete(connectionKey);
+        if (client2 && client2.isReady()) {
+          if (shouldBeConnected2) {
+            if (targetConnectionChannels2.length > 0) {
+              targetConnectionChannels2.forEach((channelId) => {
+                client2?.channels
+                  .fetch(channelId)
+                  .then(async (channel) => {
+                    if (
+                      channel &&
+                      (channel.type === ChannelType.GuildVoice ||
+                        channel.type === ChannelType.GuildStageVoice ||
+                        (typeof channel.isVoiceBased === "function" &&
+                          channel.isVoiceBased()))
+                    ) {
+                      const connection = getOrCreateVoiceConnection(
+                        channel,
+                        "bot2",
+                      );
+                      await ensureVoiceConnectionReady(
+                        connection,
+                        channel,
+                        "bot2",
+                      ).catch(() => {});
+                    }
+                  })
+                  .catch(() => {});
+              });
+            }
+          } else {
+            // Disconnect Bot 2 from any guilds we joined if we shouldn't be connected
+            for (const connectionKey of activeGuildIds) {
+              if (connectionKey.endsWith("_bot2")) {
+                try {
+                  const guildId = connectionKey.replace("_bot2", "");
+                  const conn = getVoiceConnection(guildId, "bot2");
+                  if (conn) conn.destroy();
+                } catch (e) {}
+                activeGuildIds.delete(connectionKey);
+              }
             }
           }
         }
@@ -2227,32 +2212,58 @@ function startScheduleLoop(
     }
     const milestones = spokenMilestones.get(occurrenceId)!;
 
-    // Trigger warnings
-    globalSettings.warnings.forEach((warnMin) => {
+    // Trigger warnings (hardcoded defaults of 30, 15, 5, and 1 minute before the event)
+    const defaultWarningMins = [30, 15, 5, 1];
+    defaultWarningMins.forEach((warnMin) => {
       const milestoneKey = `warn-${warnMin}`;
       if (minsLeft === warnMin && !milestones.has(milestoneKey) && msLeft > 0) {
         milestones.add(milestoneKey);
-        if (botNum === 1) {
-          playAudioInVoiceChannels(
-            `Reminder: ${nextEvent!.name} starts in ${warnMin} minute${warnMin > 1 ? "s" : ""}.`,
-            targetChannels,
-            globalSettings.voiceLang,
-            true,
-            "bot1",
-            { clearQueue: true },
-          );
-        } else if (botNum === 2 && bot2TargetChannels.length > 0) {
-          playAudioInVoiceChannels(
-            `Reminder: ${nextEvent!.name} starts in ${warnMin} minute${warnMin > 1 ? "s" : ""}.`,
-            bot2TargetChannels,
-            globalSettings.voiceLang,
-            true,
-            "bot2",
-            { clearQueue: true },
-          );
+        const cacheKey = `warn-${warnMin}`;
+        const cachedFile = botNum === 1
+          ? cachedSpeechPathsBot1.get(cacheKey)
+          : cachedSpeechPathsBot2.get(cacheKey);
+
+        if (cachedFile && fs.existsSync(cachedFile)) {
+          if (botNum === 1) {
+            playLocalFileInChannels(
+              cachedFile,
+              targetChannels,
+              { clearQueue: true },
+              "bot1",
+            );
+          } else if (botNum === 2 && bot2TargetChannels.length > 0) {
+            playLocalFileInChannels(
+              cachedFile,
+              bot2TargetChannels,
+              { clearQueue: true },
+              "bot2",
+            );
+          }
+        } else {
+          // Fallback if not cached
+          const fallbackText = `Reminder: Event starts in ${warnMin} minute${warnMin > 1 ? "s" : ""}.`;
+          if (botNum === 1) {
+            playAudioInVoiceChannels(
+              fallbackText,
+              targetChannels,
+              globalSettings.voiceLang,
+              true,
+              "bot1",
+              { clearQueue: true },
+            );
+          } else if (botNum === 2 && bot2TargetChannels.length > 0) {
+            playAudioInVoiceChannels(
+              fallbackText,
+              bot2TargetChannels,
+              globalSettings.voiceLang,
+              true,
+              "bot2",
+              { clearQueue: true },
+            );
+          }
         }
         debugLog(
-          `Spoke warning milestone: ${milestoneKey} for ${nextEvent!.name} (botNum: ${botNum})`,
+          `Spoke warning milestone: ${milestoneKey} for ${nextEvent!.name} (botNum: ${botNum}) using pre-cached file: ${!!cachedFile}`,
         );
       }
     });
@@ -2338,20 +2349,23 @@ function startScheduleLoop(
         const milestoneKey = `countdown-${secsLeft}`;
         if (!milestones.has(milestoneKey)) {
           milestones.add(milestoneKey);
-          const cachedFile = cachedSpeechPaths.get(secsLeft.toString());
+          const cachedFile = botNum === 1
+            ? cachedSpeechPathsBot1.get(secsLeft.toString())
+            : cachedSpeechPathsBot2.get(secsLeft.toString());
+
           if (cachedFile && fs.existsSync(cachedFile)) {
             if (botNum === 1) {
               playLocalFileInChannels(
                 cachedFile,
                 targetChannels,
-                undefined,
+                { clearQueue: secsLeft === 10 },
                 "bot1",
               );
             } else if (botNum === 2 && bot2TargetChannels.length > 0) {
               playLocalFileInChannels(
                 cachedFile,
                 bot2TargetChannels,
-                undefined,
+                { clearQueue: secsLeft === 10 },
                 "bot2",
               );
             }
@@ -2363,6 +2377,7 @@ function startScheduleLoop(
                 globalSettings.voiceLang,
                 true,
                 "bot1",
+                { clearQueue: secsLeft === 10 },
               );
             } else if (botNum === 2 && bot2TargetChannels.length > 0) {
               playAudioInVoiceChannels(
@@ -2371,11 +2386,12 @@ function startScheduleLoop(
                 globalSettings.voiceLang,
                 true,
                 "bot2",
+                { clearQueue: secsLeft === 10 },
               );
             }
           }
           debugLog(
-            `Spoke countdown milestone: ${milestoneKey} for ${nextEvent.name} (botNum: ${botNum})`,
+            `Spoke countdown milestone: ${milestoneKey} for ${nextEvent.name} (botNum: ${botNum}) using cached file: ${!!cachedFile}`,
           );
         }
       } else if (secsLeft <= 0) {
@@ -2390,7 +2406,9 @@ function startScheduleLoop(
             .trim()
             .toLowerCase()
             .startsWith("clear comms and chat");
-          const clearCommsFile = cachedSpeechPaths.get("clear-comms");
+          const clearCommsFile = botNum === 1
+            ? cachedSpeechPathsBot1.get("clear-comms")
+            : cachedSpeechPathsBot2.get("clear-comms");
 
           if (
             isDefaultText &&
