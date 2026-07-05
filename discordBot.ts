@@ -416,7 +416,7 @@ export function playNext(guildId: string, player: any, connection: any) {
           (guildAudioQueues.get(guildId) || []).length === 0
         ) {
           debugLog(
-            `Guild ${guildId} idle for 1 minute, disconnecting bot from voice...`,
+            `Guild ${guildId} idle for 4 hours, disconnecting bot from voice...`,
           );
           try {
             connection.destroy();
@@ -426,8 +426,8 @@ export function playNext(guildId: string, player: any, connection: any) {
         }
         guildIdleTimeouts.delete(guildId);
       },
-      60 * 1000,
-    ); // 1 minute
+      4 * 60 * 60 * 1000,
+    ); // 4 hours
 
     guildIdleTimeouts.set(guildId, newTimeout);
     return;
@@ -2008,7 +2008,7 @@ function startScheduleLoop(
             break;
           }
         }
-        if (hasActiveQueues1 || now - lastAudioPlayTime < 15 * 1000) {
+        if (hasActiveQueues1 || now - lastAudioPlayTime < 4 * 60 * 60 * 1000) {
           shouldBeConnected1 = true;
         }
 
@@ -2076,7 +2076,7 @@ function startScheduleLoop(
             break;
           }
         }
-        if (hasActiveQueues2 || now - lastAudioPlayTime < 15 * 1000) {
+        if (hasActiveQueues2 || now - lastAudioPlayTime < 4 * 60 * 60 * 1000) {
           shouldBeConnected2 = true;
         }
 
