@@ -6,12 +6,10 @@ module.exports = {
       instances: 1,
       autorestart: true,
       watch: false,
-      max_memory_restart: "4G",
-      node_args: "--max-old-space-size=4096 --gc-interval=100",
+      max_memory_restart: "500M",
       env: {
         NODE_ENV: "production",
-        PORT: 3000,
-        UV_THREADPOOL_SIZE: 32
+        PORT: 3000
       }
     }
   ]

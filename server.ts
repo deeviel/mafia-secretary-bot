@@ -4,10 +4,10 @@ import fs from "fs";
 import dotenv from "dotenv";
 
 import { createServer as createViteServer } from "vite";
-import { initDiscordBot, initDiscordBot2, getAvailableVoiceChannels, isDiscordConnected, isDiscordConnected2, stopDiscordBot, stopDiscordBot2, transferVoiceMembers, client, client2, testVoice, testWarningSound } from "./discordBot.js";
+import { initDiscordBot, getAvailableVoiceChannels, isDiscordConnected } from "./discordBot.js";
 import { ScheduledEvent } from "./src/hooks/useSchedule.js";
 
-dotenv.config({ override: true });
+dotenv.config();
 
 process.on('uncaughtException', (err: any) => {
   const errStr = err ? (err.message || String(err)) : '';
@@ -15,7 +15,6 @@ process.on('uncaughtException', (err: any) => {
     console.log(`[Voice Connection Diagnostics] Handled anticipated Voice Connection uncaught exception cleanly (UDP IP discovery restricted inside Google Cloud Run/Sandbox environment).`);
     return;
   }
-  if (errStr.includes("EPIPE")) return;
   console.error('UNCAUGHT EXCEPTION:', err);
 });
 process.on('unhandledRejection', (reason: any, promise) => {
@@ -37,7 +36,7 @@ export const globalSchedule: { events: ScheduledEvent[] } = {
 };
 
 export const globalSettings: any = {
-  warnings: [35, 30, 15, 5, 1], // Notification minutes
+  warnings: [30, 15, 5, 1], // Notification minutes
   voiceCountdown: true,      // 10s countdown
   timezone: "Asia/Manila",
   voiceLang: "en",
@@ -45,10 +44,7 @@ export const globalSettings: any = {
   warningAudioOffsetSec: 30,
   warningAudioFileName: "godfather-theme-15s.mp3",
   warningAudioVolume: 100,
-  warningAudioEnabled: true,
-  bot2ChannelId: "",
-  autoTransferAtStart: false,
-  autoTransferDelayMins: 0
+  enableWarningAudio: true
 };
 
 const PREFS_FILE = path.join(process.cwd(), '.discord-prefs.json');
@@ -57,9 +53,6 @@ try {
     const prefs = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf-8'));
     if (prefs.token) {
       process.env.DISCORD_TOKEN = prefs.token;
-    }
-    if (prefs.token2) {
-      process.env.DISCORD_TOKEN_2 = prefs.token2;
     }
     if (prefs.schedule) {
       globalSchedule.events = prefs.schedule;
@@ -76,7 +69,6 @@ function savePrefs() {
   try {
     const data = {
       token: process.env.DISCORD_TOKEN,
-      token2: process.env.DISCORD_TOKEN_2,
       schedule: globalSchedule.events,
       settings: globalSettings
     };
@@ -88,7 +80,7 @@ function savePrefs() {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
   
   app.use(express.json({ limit: '50mb' }));
 
@@ -137,17 +129,8 @@ async function startServer() {
     if (typeof req.body.warningAudioVolume === 'number') {
       globalSettings.warningAudioVolume = req.body.warningAudioVolume;
     }
-    if (typeof req.body.warningAudioEnabled === 'boolean') {
-      globalSettings.warningAudioEnabled = req.body.warningAudioEnabled;
-    }
-    if (typeof req.body.bot2ChannelId === 'string') {
-      globalSettings.bot2ChannelId = req.body.bot2ChannelId;
-    }
-    if (typeof req.body.autoTransferAtStart === 'boolean') {
-      globalSettings.autoTransferAtStart = req.body.autoTransferAtStart;
-    }
-    if (typeof req.body.autoTransferDelayMins === 'number') {
-      globalSettings.autoTransferDelayMins = req.body.autoTransferDelayMins;
+    if (typeof req.body.enableWarningAudio === 'boolean') {
+      globalSettings.enableWarningAudio = req.body.enableWarningAudio;
     }
     globalSettings.timezone = "Asia/Manila";
     savePrefs();
@@ -204,13 +187,10 @@ async function startServer() {
 
   // API to query connection status
   app.get("/api/discord/status", (req, res) => {
-    res.json({
-      connected: isDiscordConnected(),
-      connected2: isDiscordConnected2()
-    });
+    res.json({ connected: isDiscordConnected() });
   });
 
-  // API to connect Bot 1
+  // API to connect externally
   app.post("/api/discord/connect", async (req, res) => {
     const { token } = req.body;
     if (!token) return res.status(400).json({ error: "Token is required" });
@@ -221,103 +201,33 @@ async function startServer() {
       process.env.DISCORD_TOKEN = token;
       savePrefs();
 
-      res.json({ success: true, message: "Connected Bot 1 to Discord successfully!" });
+      res.json({ success: true, message: "Connected to Discord successfully!" });
     } catch (err: any) {
-      res.status(400).json({ error: "Failed to connect Bot 1: " + err.message });
+      res.status(400).json({ error: "Failed to connect: " + err.message });
     }
   });
 
-  // API to connect Bot 2
-  app.post("/api/discord/connect2", async (req, res) => {
-    const { token } = req.body;
-    if (!token) return res.status(400).json({ error: "Secondary token is required" });
-    
-    try {
-      await initDiscordBot2(globalSchedule, globalSettings, token);
-      
-      process.env.DISCORD_TOKEN_2 = token;
-      savePrefs();
-
-      res.json({ success: true, message: "Connected Bot 2 to Discord successfully!" });
-    } catch (err: any) {
-      res.status(400).json({ error: "Failed to connect Bot 2: " + err.message });
-    }
-  });
-
-  // API to disconnect Bot 1
+  // API to disconnect and disengage of token conflict
   app.post("/api/discord/disconnect", async (req, res) => {
     try {
+      const { stopDiscordBot } = await import("./discordBot.js");
       stopDiscordBot();
       process.env.DISCORD_TOKEN = "";
       savePrefs();
-      res.json({ success: true, message: "Discord Bot 1 stopped successfully and session disengaged." });
+      res.json({ success: true, message: "Discord bot stopped successfully and session disengaged." });
     } catch (err: any) {
-      res.status(500).json({ error: "Failed to disengage Bot 1: " + err.message });
-    }
-  });
-
-  // API to disconnect Bot 2
-  app.post("/api/discord/disconnect2", async (req, res) => {
-    try {
-      stopDiscordBot2();
-      process.env.DISCORD_TOKEN_2 = "";
-      savePrefs();
-      res.json({ success: true, message: "Discord Bot 2 stopped successfully and session disengaged." });
-    } catch (err: any) {
-      res.status(500).json({ error: "Failed to disengage Bot 2: " + err.message });
-    }
-  });
-
-  // API to execute member transfer manually
-  app.post("/api/discord/transfer", async (req, res) => {
-    const { channelId } = req.body;
-    if (!channelId) return res.status(400).json({ error: "Target voice channel ID is required" });
-
-    try {
-      const activeClient = (isDiscordConnected() ? client : null) || (isDiscordConnected2() ? client2 : null);
-      if (!activeClient || !activeClient.isReady()) {
-        return res.status(400).json({ error: "No active bot client is currently connected and online." });
-      }
-
-      let totalMoved = 0;
-      let totalFailed = 0;
-
-      for (const guild of activeClient.guilds.cache.values()) {
-        const { movedCount, failedCount } = await transferVoiceMembers(guild, channelId);
-        totalMoved += movedCount;
-        totalFailed += failedCount;
-      }
-
-      res.json({ success: true, movedCount: totalMoved, failedCount: totalFailed });
-    } catch (err: any) {
-      res.status(500).json({ error: "Failed to execute transfer: " + err.message });
+      res.status(500).json({ error: "Failed to disengage bot: " + err.message });
     }
   });
 
   app.post("/api/discord/test", async (req, res) => {
     try {
-      const { channelId, lang, botNum } = req.body;
+      const { testVoice } = await import("./discordBot.js");
+      const { channelId, lang } = req.body;
       if (!channelId) return res.status(400).json({ error: "Missing channelId" });
       
-      const botNumber = (botNum === 2 || botNum === '2') ? 2 : 1;
-      await testVoice(channelId, lang || 'en', botNumber);
-      res.json({ success: true, message: `Test voice requested for Bot ${botNumber}.` });
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message, stack: err.stack });
-    }
-  });
-
-  app.post("/api/discord/test-warning-sound", async (req, res) => {
-    try {
-      const { channelId, fileName, volume, botNum } = req.body;
-      if (!channelId) return res.status(400).json({ error: "Missing channelId" });
-      if (!fileName) return res.status(400).json({ error: "Missing fileName" });
-      
-      const volNum = typeof volume === 'number' ? volume : 100;
-      const botNumber = (botNum === 2 || botNum === '2') ? 2 : 1;
-      await testWarningSound(channelId, fileName, volNum, botNumber);
-      res.json({ success: true, message: `Test warning sound playing on Discord channel via Bot ${botNumber}.` });
+      await testVoice(channelId, lang || 'en');
+      res.json({ success: true, message: "Test voice requested." });
     } catch (err: any) {
       console.error(err);
       res.status(500).json({ error: err.message, stack: err.stack });
@@ -348,28 +258,16 @@ async function startServer() {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 
-  // Initialize Discord Bot 1
+  // Initialize Discord Bot
   if (process.env.DISCORD_TOKEN) {
     try {
       initDiscordBot(globalSchedule, globalSettings);
-      console.log("Discord Bot 1 initialized.");
+      console.log("Discord bot initialized.");
     } catch (e) {
-      console.error("Failed to initialize discord bot 1:", e);
+      console.error("Failed to initialize discord bot:", e);
     }
   } else {
-    console.log("DISCORD_TOKEN environment variable is not set. Discord Bot 1 is disabled.");
-  }
-
-  // Initialize Discord Bot 2
-  if (process.env.DISCORD_TOKEN_2) {
-    try {
-      initDiscordBot2(globalSchedule, globalSettings);
-      console.log("Discord Bot 2 initialized.");
-    } catch (e) {
-      console.error("Failed to initialize discord bot 2:", e);
-    }
-  } else {
-    console.log("DISCORD_TOKEN_2 environment variable is not set. Discord Bot 2 is disabled.");
+    console.log("DISCORD_TOKEN environment variable is not set. Discord features are disabled.");
   }
 }
 
