@@ -294,6 +294,7 @@ const lastSpokenValues = new Map<string, number>();
 type QueueItem = {
   createResource: () => any;
   onStart?: (player: any) => void;
+  noDelay?: boolean;
 };
 
 const guildAudioQueues = new Map<string, QueueItem[]>();
@@ -309,6 +310,7 @@ export function playNext(guildId: string, player: any, connection: any) {
   
   guildIsPlaying.set(guildId, true);
   const nextItem = queue.shift();
+  player.__currentItem = nextItem;
   try {
     const resource = nextItem!.createResource();
     player.play(resource);
@@ -337,11 +339,13 @@ export function getOrCreateGuildPlayer(guildId: string, connection: any) {
 
     player.on(AudioPlayerStatus.Idle, () => {
       // Small delay helps Discord not cut off the end of speech abruptly
+      const delay = player.__currentItem?.noDelay ? 0 : 500;
       setTimeout(() => {
         playNext(guildId, player, connection);
-      }, 500);
+      }, delay);
     });
   }
+
   
   // Resubscribe if the connection changed
   connection.subscribe(player);
@@ -413,7 +417,7 @@ export async function preCacheSpeechSounds(): Promise<void> {
   }
 }
 
-export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: { volume?: number, maxDurationSec?: number }) {
+export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: { volume?: number, maxDurationSec?: number, noDelay?: boolean }) {
   if (!client || !channelIds || channelIds.length === 0) {
     const fallbackId = process.env.DISCORD_VOICE_CHANNEL_ID;
     if (fallbackId) channelIds = [fallbackId];
@@ -461,7 +465,8 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
               }
             }, options.maxDurationSec * 1000);
           }
-        }
+        },
+        noDelay: options?.noDelay
       });
       guildAudioQueues.set(guildId, queue);
 
@@ -773,7 +778,7 @@ export async function testVoice(channelId: string, lang = 'en') {
   await playAudioInVoiceChannels("This is a test message to verify the voice channel connection.", [channelId], lang, true);
 }
 
-export async function playAudioInVoiceChannels(text: string, channelIds: string[], lang = 'en', disableAutoDetect = false) {
+export async function playAudioInVoiceChannels(text: string, channelIds: string[], lang = 'en', disableAutoDetect = false, options?: { noDelay?: boolean }) {
   if (!client || !channelIds || channelIds.length === 0) {
     // Fallback to process.env if none specified
     const fallbackId = process.env.DISCORD_VOICE_CHANNEL_ID;
@@ -858,7 +863,7 @@ export async function playAudioInVoiceChannels(text: string, channelIds: string[
       };
       
       const queue = guildAudioQueues.get(guildId) || [];
-      queue.push({ createResource });
+      queue.push({ createResource, noDelay: options?.noDelay });
       guildAudioQueues.set(guildId, queue);
       
       lastAudioPlayTime = Date.now();
@@ -1098,9 +1103,9 @@ function startScheduleLoop(
           milestones.add(milestoneKey);
           const cachedFile = cachedSpeechPaths.get(secsLeft.toString());
           if (cachedFile && fs.existsSync(cachedFile)) {
-            playLocalFileInChannels(cachedFile, targetChannels);
+            playLocalFileInChannels(cachedFile, targetChannels, { noDelay: true });
           } else {
-            playAudioInVoiceChannels(secsLeft.toString(), targetChannels, globalSettings.voiceLang, true);
+            playAudioInVoiceChannels(secsLeft.toString(), targetChannels, globalSettings.voiceLang, true, { noDelay: true });
           }
           debugLog(`Spoke countdown milestone: ${milestoneKey} for ${nextEvent.name}`);
         }
@@ -1114,12 +1119,10 @@ function startScheduleLoop(
           const clearCommsFile = cachedSpeechPaths.get('clear-comms');
           
           if (isDefaultText && clearCommsFile && fs.existsSync(clearCommsFile)) {
-            playLocalFileInChannels(clearCommsFile, targetChannels);
-            setTimeout(() => {
-              playAudioInVoiceChannels(`${nextEvent!.name} is starting now.`, targetChannels, globalSettings.voiceLang, true);
-            }, 2600);
+            playLocalFileInChannels(clearCommsFile, targetChannels, { noDelay: true });
+            playAudioInVoiceChannels(`${nextEvent!.name} is starting now.`, targetChannels, globalSettings.voiceLang, true, { noDelay: true });
           } else {
-            playAudioInVoiceChannels(`${customStartText} ${nextEvent.name} is starting now.`, targetChannels, globalSettings.voiceLang, true);
+            playAudioInVoiceChannels(`${customStartText} ${nextEvent.name} is starting now.`, targetChannels, globalSettings.voiceLang, true, { noDelay: true });
           }
           debugLog(`Spoke starting-now milestone: ${milestoneKey} for ${nextEvent.name}`);
         }
