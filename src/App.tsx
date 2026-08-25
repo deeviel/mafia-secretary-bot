@@ -53,31 +53,39 @@ export default function App() {
   const [liveManilaDate, setLiveManilaDate] = useState<string>('---, --- --, ----');
 
   useEffect(() => {
+    let timeFormatter: Intl.DateTimeFormat;
+    let dateFormatter: Intl.DateTimeFormat;
+    
+    try {
+      timeFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Manila',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true
+      });
+      dateFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Manila',
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric'
+      });
+    } catch (e) {
+      // Formatter creation failed
+    }
+
     const tick = () => {
-      try {
-        const timeFormatter = new Intl.DateTimeFormat('en-US', {
-          timeZone: 'Asia/Manila',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: true
-        });
-        const dateFormatter = new Intl.DateTimeFormat('en-US', {
-          timeZone: 'Asia/Manila',
-          weekday: 'short',
-          month: 'short',
-          day: 'numeric',
-          year: 'numeric'
-        });
-        const d = new Date();
+      const d = new Date();
+      if (timeFormatter && dateFormatter) {
         setLiveManilaTime(timeFormatter.format(d));
         setLiveManilaDate(dateFormatter.format(d));
-      } catch (e) {
-        const d = new Date();
+      } else {
         setLiveManilaTime(d.toLocaleTimeString());
         setLiveManilaDate(d.toLocaleDateString());
       }
     };
+    
     tick();
     const clockIntv = setInterval(tick, 1000);
     return () => clearInterval(clockIntv);

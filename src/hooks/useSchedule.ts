@@ -31,13 +31,33 @@ export function useSchedule(
     let bestEvent: ScheduledEvent | null = null;
     let bestTime = Infinity;
 
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: 'numeric', second: 'numeric',
+      hour12: false
+    });
+    const parts = formatter.formatToParts(new Date(now));
+    const map: Record<string, number> = {};
+    for (const part of parts) {
+      if (part.type !== 'literal') map[part.type] = parseInt(part.value, 10);
+    }
+    const tzDate = Date.UTC(map.year, map.month - 1, map.day, map.hour === 24 ? 0 : map.hour, map.minute, map.second);
+    const utcDate = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate(), new Date(now).getUTCHours(), new Date(now).getUTCMinutes(), new Date(now).getUTCSeconds());
+    const offsetMs = tzDate - utcDate;
+    const localNowDate = new Date(now + offsetMs);
+
     events.filter(e => e.enabled).forEach(e => {
        const [h, m] = e.time.split(':').map(Number);
-       const d = new Date();
-       d.setHours(h, m, 0, 0);
-       let t = d.getTime();
+       const targetLocalTime = Date.UTC(
+         localNowDate.getUTCFullYear(),
+         localNowDate.getUTCMonth(),
+         localNowDate.getUTCDate(),
+         h, m, 0, 0
+       );
+       let t = targetLocalTime - offsetMs;
        
-       const currentDay = d.getDay();
+       const currentDay = localNowDate.getUTCDay();
        if (!e.days || e.days.length === 0) {
          // If it's already past for today, schedule for tomorrow
          if (t <= now) {

@@ -2,6 +2,8 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import dotenv from "dotenv";
+import os from "os";
+import { WebSocketServer } from "ws";
 
 import { createServer as createViteServer } from "vite";
 import { initDiscordBot, getAvailableVoiceChannels, isDiscordConnected } from "./discordBot.js";
@@ -193,7 +195,6 @@ async function startServer() {
   // API to fetch system stats
   app.get("/api/system/stats", (req, res) => {
     try {
-      const os = require('os');
       const totalMem = os.totalmem();
       const freeMem = os.freemem();
       const usedMem = totalMem - freeMem;
@@ -301,7 +302,6 @@ async function startServer() {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 
-  const { WebSocketServer } = require('ws');
   const wss = new WebSocketServer({ server });
   wss.on('connection', (ws: any) => {
     ws.on('message', (msg: any) => {

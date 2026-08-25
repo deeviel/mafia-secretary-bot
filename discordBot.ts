@@ -854,18 +854,24 @@ export async function playAudioInVoiceChannels(text: string, channelIds: string[
   }
 }
 
+const tzFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
 function tzParts(timeZone: string, date: Date) {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-      hour12: false
-    });
+    let formatter = tzFormatterCache.get(timeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: 'numeric',
+        second: 'numeric',
+        hour12: false
+      });
+      tzFormatterCache.set(timeZone, formatter);
+    }
     const parts = formatter.formatToParts(date);
     const map: Record<string, number> = {};
     for (const part of parts) {
