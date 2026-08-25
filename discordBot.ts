@@ -506,12 +506,10 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       const createResource = () => {
         const resource = createAudioResource(filePath, {
           inputType: StreamType.Arbitrary,
-          inlineVolume: options?.volume !== undefined
+          inlineVolume: false // Forced false to prevent extreme CPU drain/stuttering in sandbox
         });
 
-        if (options?.volume !== undefined) {
-          resource.volume?.setVolume(options.volume / 100);
-        }
+        // Volume adjustments disabled for performance in sandbox environment
         return resource;
       };
 
