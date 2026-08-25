@@ -190,6 +190,49 @@ async function startServer() {
     res.json({ connected: isDiscordConnected() });
   });
 
+  // API to fetch system stats
+  app.get("/api/system/stats", (req, res) => {
+    try {
+      const os = require('os');
+      const totalMem = os.totalmem();
+      const freeMem = os.freemem();
+      const usedMem = totalMem - freeMem;
+      const memPercent = Math.round((usedMem / totalMem) * 100);
+      
+      const cpus = os.cpus();
+      // Using load avg as a proxy for CPU %
+      const loadAvg = os.loadavg();
+      const cpuPercent = Math.round((loadAvg[0] / cpus.length) * 100);
+
+      res.json({
+        cpuPercent: Math.min(cpuPercent, 100),
+        memPercent,
+        totalMem: Math.round(totalMem / (1024 * 1024 * 1024) * 10) / 10,
+        usedMem: Math.round(usedMem / (1024 * 1024 * 1024) * 10) / 10
+      });
+    } catch (e) {
+      res.status(500).json({ error: "Failed to get stats" });
+    }
+  });
+
+  // API to test voice connection latency
+  app.post("/api/discord/test-latency", async (req, res) => {
+    try {
+      const { channelId, lang } = req.body;
+      if (!channelId) {
+        return res.status(400).json({ error: "channelId is required" });
+      }
+      
+      const startTime = Date.now();
+      await playAudioInVoiceChannels("Testing network latency now.", [channelId], lang || 'en', true);
+      const latency = Date.now() - startTime;
+      
+      res.json({ success: true, latency });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // API to connect externally
   app.post("/api/discord/connect", async (req, res) => {
     const { token } = req.body;
@@ -254,8 +297,16 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+  });
+
+  const { WebSocketServer } = require('ws');
+  const wss = new WebSocketServer({ server });
+  wss.on('connection', (ws: any) => {
+    ws.on('message', (msg: any) => {
+      if (msg.toString() === 'ping') ws.send('pong');
+    });
   });
 
   // Initialize Discord Bot

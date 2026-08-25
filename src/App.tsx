@@ -42,6 +42,12 @@ export default function App() {
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [selectedVoice, setSelectedVoice] = useState<string>('');
   
+  // System Monitor & Health
+  const [sysStats, setSysStats] = useState<{ cpuPercent: number, memPercent: number, totalMem: number, usedMem: number } | null>(null);
+  const [wsConnected, setWsConnected] = useState<boolean | null>(null);
+  const [testLatencyResult, setTestLatencyResult] = useState<number | null>(null);
+  const [isTestingLatency, setIsTestingLatency] = useState(false);
+
   // Live Manila clock states
   const [liveManilaTime, setLiveManilaTime] = useState<string>('--:--:--');
   const [liveManilaDate, setLiveManilaDate] = useState<string>('---, --- --, ----');
@@ -161,8 +167,36 @@ export default function App() {
       
     fetchDiscordStatus();
     fetchAudioFiles();
+    
+    // System stats fetching
+    const fetchSystemStats = () => {
+      fetch('/api/system/stats')
+        .then(res => res.json())
+        .then(data => {
+          if (!data.error) setSysStats(data);
+        }).catch(() => {});
+    };
+    fetchSystemStats();
+    
+    // WebSocket for health monitoring
+    let ws: WebSocket;
+    const connectWs = () => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${protocol}//${window.location.host}`);
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => {
+        setWsConnected(false);
+        setTimeout(connectWs, 3000);
+      };
+      ws.onerror = () => setWsConnected(false);
+    };
+    connectWs();
+
     // Poll status every 5 seconds just in case it connects in background
-    const intv = setInterval(fetchDiscordStatus, 5000);
+    const intv = setInterval(() => {
+      fetchDiscordStatus();
+      fetchSystemStats();
+    }, 5000);
 
     fetch('/api/settings')
       .then(async res => {
@@ -461,7 +495,12 @@ export default function App() {
               MAFIA SECRETARY
             </h1>
           </div>
-          {/* Subtitle removed per user request */}
+          <div className="mt-2 flex items-center gap-2">
+            <div className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]' : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.5)] animate-pulse'}`}></div>
+            <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400">
+              {wsConnected ? 'Backend Sync Online' : 'Connecting to Core...'}
+            </span>
+          </div>
         </div>
 
         {/* Live Manila Time Status */}
@@ -605,6 +644,32 @@ export default function App() {
                         <option key={c.id} value={c.id}>{c.guildName} — {c.name}</option>
                       ))}
                     </select>
+
+                    <button
+                      onClick={() => {
+                        const c = availableChannels[0];
+                        if (!c) return;
+                        setIsTestingLatency(true);
+                        setTestLatencyResult(null);
+                        const lang = voices.find(v => v.uri === selectedVoice)?.lang || 'en';
+                        fetch('/api/discord/test-latency', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ channelId: c.id, lang: lang })
+                        })
+                        .then(res => res.json())
+                        .then(data => {
+                            if (data.success) {
+                                setTestLatencyResult(data.latency);
+                            }
+                        })
+                        .finally(() => setIsTestingLatency(false));
+                      }}
+                      disabled={isTestingLatency || availableChannels.length === 0}
+                      className="mt-1 w-full text-[10px] font-bold font-mono tracking-widest text-indigo-300 hover:text-white bg-indigo-950/30 hover:bg-indigo-900/50 border border-indigo-900/40 rounded-xl px-3 py-2 transition-all disabled:opacity-50"
+                    >
+                      {isTestingLatency ? 'MEASURING...' : (testLatencyResult ? `LATENCY: ${testLatencyResult}ms` : 'TEST LATENCY')}
+                    </button>
                   </div>
                 )}
               </div>
@@ -837,6 +902,41 @@ export default function App() {
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* System Diagnostics Card */}
+          <div className="bg-[#111522] border border-rose-950/15 rounded-3xl p-6 shadow-xl ring-1 ring-white/5 relative overflow-hidden mt-6">
+            <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-500/5 rounded-full blur-2xl pointer-events-none" />
+            <div className="flex items-center gap-2 mb-4">
+              <Activity className="w-5 h-5 text-emerald-400" />
+              <h3 className="text-xs font-bold font-mono tracking-[0.15em] uppercase text-white">System Diagnostics</h3>
+            </div>
+            
+            {sysStats ? (
+              <div className="grid grid-cols-2 gap-4">
+                <div className="bg-[#07090F] border border-slate-800/60 p-4 rounded-2xl flex flex-col justify-center">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 mb-2">CPU Utilization</span>
+                  <div className="flex items-end gap-2">
+                    <span className="text-2xl font-bold font-mono text-emerald-400 leading-none">{sysStats.cpuPercent}%</span>
+                  </div>
+                  <div className="w-full bg-slate-800/50 rounded-full h-1 mt-3">
+                    <div className="bg-emerald-500 h-1 rounded-full transition-all duration-1000" style={{ width: `${sysStats.cpuPercent}%` }}></div>
+                  </div>
+                </div>
+                <div className="bg-[#07090F] border border-slate-800/60 p-4 rounded-2xl flex flex-col justify-center">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 mb-2">Memory Allocation</span>
+                  <div className="flex items-end gap-2">
+                    <span className="text-2xl font-bold font-mono text-emerald-400 leading-none">{sysStats.memPercent}%</span>
+                    <span className="text-[10px] font-mono text-slate-500 mb-1 leading-none">{sysStats.usedMem} / {sysStats.totalMem} GB</span>
+                  </div>
+                  <div className="w-full bg-slate-800/50 rounded-full h-1 mt-3">
+                    <div className="bg-emerald-500 h-1 rounded-full transition-all duration-1000" style={{ width: `${sysStats.memPercent}%` }}></div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs font-mono text-slate-500">Loading system metrics...</div>
+            )}
           </div>
 
         </div>

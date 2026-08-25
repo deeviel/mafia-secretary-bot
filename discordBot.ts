@@ -16,6 +16,7 @@ import path from 'path';
 import fs from 'fs';
 import { spawn } from 'child_process';
 import dns from 'dns';
+import crypto from 'crypto';
 import { Readable } from 'stream';
 
 if (dns && typeof dns.setDefaultResultOrder === 'function') {
@@ -207,6 +208,19 @@ export async function ensureVoiceConnectionReady(connection: any, channel: any):
 
     connection.on('stateChange', (oldState: any, newState: any) => {
       debugLog(`[Voice Connection State Change] Guild ${guildId}: ${oldState.status} -> ${newState.status}`);
+      
+      const oldNetworking = Reflect.get(oldState, 'networking');
+      const newNetworking = Reflect.get(newState, 'networking');
+      
+      const networkStateChangeHandler = (oldNetworkState: any, newNetworkState: any) => {
+        const newUdp = Reflect.get(newNetworkState, 'udp');
+        clearInterval(newUdp?.keepAliveInterval);
+      };
+      
+      if (oldNetworking !== newNetworking) {
+        oldNetworking?.off('stateChange', networkStateChangeHandler);
+        newNetworking?.on('stateChange', networkStateChangeHandler);
+      }
     });
 
     connection.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -415,6 +429,53 @@ export async function preCacheSpeechSounds(): Promise<void> {
   } catch (e: any) {
     debugLog(`Godfather caching warning: ${e.message}`);
   }
+}
+
+export async function getOrCacheSpeechSound(text: string, lang: string, disableAutoDetect = false): Promise<string | null> {
+  let resolvedLang = lang ? lang.toLowerCase().replace('_', '-') : 'en';
+  if (resolvedLang === 'fil') {
+    resolvedLang = 'tl';
+  }
+  
+  if (!disableAutoDetect && (resolvedLang.startsWith('tl') || resolvedLang.startsWith('fil') || isTaglishOrTagalog(text))) {
+    resolvedLang = 'tl';
+  } else {
+    const googleSupportsSub = ['en-gb', 'en-us', 'en-au', 'en-ca', 'en-in', 'pt-br', 'zh-cn', 'zh-tw', 'es-es', 'es-mx', 'fr-fr', 'de-de'];
+    if (!googleSupportsSub.includes(resolvedLang)) {
+      if (resolvedLang.startsWith('en')) resolvedLang = 'en';
+      else resolvedLang = resolvedLang.split('-')[0];
+    }
+  }
+
+  const hash = crypto.createHash('md5').update(text + resolvedLang).digest('hex');
+  const targetPath = path.join(process.cwd(), `sound-cache-${hash}.mp3`);
+  
+  if (fs.existsSync(targetPath)) {
+    const stats = fs.statSync(targetPath);
+    if (stats.size > 100) {
+      return targetPath;
+    }
+  }
+  
+  const spokenText = applyPhonetics(text, resolvedLang);
+  
+  try {
+    const url = googleTTS.getAudioUrl(spokenText, {
+      lang: resolvedLang,
+      slow: false,
+      host: 'https://translate.google.com',
+    });
+    
+    const res = await fetch(url);
+    if (res.ok) {
+      const arrayBuf = await res.arrayBuffer();
+      fs.writeFileSync(targetPath, Buffer.from(arrayBuf));
+      return targetPath;
+    }
+  } catch (err: any) {
+    debugLog(`Dynamic pre-cache failed for "${text}": ${err.message}`);
+  }
+  return null;
 }
 
 export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: { volume?: number, maxDurationSec?: number, noDelay?: boolean }) {
@@ -780,102 +841,16 @@ export async function testVoice(channelId: string, lang = 'en') {
 
 export async function playAudioInVoiceChannels(text: string, channelIds: string[], lang = 'en', disableAutoDetect = false, options?: { noDelay?: boolean }) {
   if (!client || !channelIds || channelIds.length === 0) {
-    // Fallback to process.env if none specified
     const fallbackId = process.env.DISCORD_VOICE_CHANNEL_ID;
     if (fallbackId) channelIds = [fallbackId];
     else return;
   }
 
-  // Clean and map language code
-  let resolvedLang = lang ? lang.toLowerCase().replace('_', '-') : 'en';
-  if (resolvedLang === 'fil') {
-    resolvedLang = 'tl';
-  }
-  
-  // Auto-detect Tagalog/Taglish or enforce 'tl' if explicitly selected or detected
-  if (!disableAutoDetect && (resolvedLang.startsWith('tl') || resolvedLang.startsWith('fil') || isTaglishOrTagalog(text))) {
-    resolvedLang = 'tl';
+  const cachedPath = await getOrCacheSpeechSound(text, lang, disableAutoDetect);
+  if (cachedPath) {
+    await playLocalFileInChannels(cachedPath, channelIds, options);
   } else {
-    // Standardize and keep valid Google Translate subcodes, otherwise take the 2-letter ISO code.
-    const googleSupportsSub = ['en-gb', 'en-us', 'en-au', 'en-ca', 'en-in', 'pt-br', 'zh-cn', 'zh-tw', 'es-es', 'es-mx', 'fr-fr', 'de-de'];
-    if (googleSupportsSub.includes(resolvedLang)) {
-      // Keep support for regional accents
-    } else if (resolvedLang.startsWith('en')) {
-      // Safely default other English profiles to standard British/American or plain 'en'
-      resolvedLang = 'en';
-    } else {
-      // Map 'es-AR' -> 'es', 'pt-PT' -> 'pt'
-      resolvedLang = resolvedLang.split('-')[0];
-    }
-  }
-
-  // Apply phonetic fixes
-  const spokenText = applyPhonetics(text, resolvedLang);
-
-  debugLog(`Requested TTS broadcast for text: "${text}" into channels: ${channelIds.join(', ')} with resolved lang: "${resolvedLang}"`);
-
-  let audioBuffer: Buffer;
-  try {
-    const url = googleTTS.getAudioUrl(spokenText, {
-      lang: resolvedLang,
-      slow: false,
-      host: 'https://translate.google.com',
-    });
-    debugLog(`Generating Google TTS speech URL: ${url}`);
-    
-    // Fetch and download TTS file locally via Node's native fetch
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Google TTS request failed with HTTP status ${response.status}`);
-    }
-    const arrayBuffer = await response.arrayBuffer();
-    audioBuffer = Buffer.from(arrayBuffer);
-    debugLog(`Successfully downloaded TTS file. Size: ${audioBuffer.byteLength} bytes. Streaming directly in-memory.`);
-  } catch (err: any) {
-    debugLog(`CRITICAL - TTS Download failed: ${err.message}`);
-    return;
-  }
-
-  for (const channelId of channelIds) {
-    try {
-      const channel = await client.channels.fetch(channelId);
-      if (!channel || channel.type !== ChannelType.GuildVoice) {
-        debugLog(`Channel with ID ${channelId} is not a valid guild voice channel.`);
-        continue;
-      }
-
-      const connection = getOrCreateVoiceConnection(channel);
-      const isReady = await ensureVoiceConnectionReady(connection, channel);
-      if (!isReady) {
-        continue;
-      }
-
-      const guildId = channel.guild.id;
-      const player = getOrCreateGuildPlayer(guildId, connection);
-      
-      const createResource = () => {
-        debugLog(`Streaming buffered audio directly in-memory to persistent voice player.`);
-        // We recreate the stream inside the closure so it reads from the start each time it queues
-        const stream = Readable.from(audioBuffer);
-        return createAudioResource(stream, {
-          inputType: StreamType.Arbitrary
-        });
-      };
-      
-      const queue = guildAudioQueues.get(guildId) || [];
-      queue.push({ createResource, noDelay: options?.noDelay });
-      guildAudioQueues.set(guildId, queue);
-      
-      lastAudioPlayTime = Date.now();
-      debugLog(`Play queued on persistent player in channel: ${channel.name}`);
-      
-      if (!guildIsPlaying.get(guildId)) {
-        guildIsPlaying.set(guildId, true);
-        playNext(guildId, player, connection);
-      }
-    } catch (error: any) {
-      debugLog(`Failed during execution of playAudio in channel ${channelId}: ${error.message}`);
-    }
+    debugLog(`Failed to get or cache audio for "${text}"`);
   }
 }
 
@@ -1050,6 +1025,34 @@ function startScheduleLoop(
     if (!spokenMilestones.has(occurrenceId)) {
       spokenMilestones.set(occurrenceId, new Set<string>());
       
+      // Proactively pre-cache audio if event is less than 65 minutes away
+      if (msLeft > 0 && msLeft < 65 * 60 * 1000) {
+        const cacheKey = `precached-${eventId}`;
+        const milestones = spokenMilestones.get(occurrenceId)!;
+        if (!milestones.has(cacheKey)) {
+          milestones.add(cacheKey);
+          (async () => {
+            debugLog(`Proactively pre-caching audio for upcoming event: ${nextEvent!.name}`);
+            for (const warnMin of globalSettings.warnings) {
+              await getOrCacheSpeechSound(`Reminder: ${nextEvent!.name} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, globalSettings.voiceLang, true);
+            }
+            
+            // Pre-cache 10s countdown numbers
+            for (let i = 1; i <= 10; i++) {
+              await getOrCacheSpeechSound(i.toString(), globalSettings.voiceLang, true);
+            }
+            
+            const customStartText = globalSettings.voiceStartText || "Clear comms and chat and get that win.";
+            const isDefaultText = customStartText.trim().toLowerCase().startsWith("clear comms and chat");
+            if (!isDefaultText) {
+              await getOrCacheSpeechSound(`${customStartText} ${nextEvent!.name} is starting now.`, globalSettings.voiceLang, true);
+            } else {
+              await getOrCacheSpeechSound(`${nextEvent!.name} is starting now.`, globalSettings.voiceLang, true);
+            }
+          })().catch(err => debugLog(`Pre-caching task failed: ${err.message}`));
+        }
+      }
+
       // Memory cleanup for older occurrences
       for (const [key] of spokenMilestones.entries()) {
         const keyEventId = key.split('_')[0];
@@ -1101,12 +1104,17 @@ function startScheduleLoop(
         const milestoneKey = `countdown-${secsLeft}`;
         if (!milestones.has(milestoneKey)) {
           milestones.add(milestoneKey);
-          const cachedFile = cachedSpeechPaths.get(secsLeft.toString());
-          if (cachedFile && fs.existsSync(cachedFile)) {
-            playLocalFileInChannels(cachedFile, targetChannels, { noDelay: true });
-          } else {
-            playAudioInVoiceChannels(secsLeft.toString(), targetChannels, globalSettings.voiceLang, true, { noDelay: true });
-          }
+          
+          // Use language-aware pre-caching mechanism
+          const numberText = secsLeft.toString();
+          (async () => {
+            const cachedPath = await getOrCacheSpeechSound(numberText, globalSettings.voiceLang, true);
+            if (cachedPath) {
+              playLocalFileInChannels(cachedPath, targetChannels, { noDelay: true });
+            } else {
+              debugLog(`Failed to cache countdown number: ${numberText}`);
+            }
+          })();
           debugLog(`Spoke countdown milestone: ${milestoneKey} for ${nextEvent.name}`);
         }
       } else if (secsLeft <= 0) {
