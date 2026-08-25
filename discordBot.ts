@@ -972,16 +972,18 @@ function startScheduleLoop(
 
       if (nextEvent) {
           const warnMins = globalSettings.warnings || [];
-          if (minsLeft <= 5 && minsLeft >= -5) {
+          
+          // Stay continuously connected from 60 mins before the event starts until 5 mins after
+          if (minsLeft <= 60 && minsLeft >= -5) {
              shouldBeConnected = true;
-          } else {
-             for (const w of warnMins) {
-                 if (minsLeft <= w + 2 && minsLeft >= w - 1) {
-                    shouldBeConnected = true;
-                 }
+          }
+          
+          if (shouldBeConnected) {
+             targetConnectionChannels = nextEvent.channelIds || [];
+             if (targetConnectionChannels.length === 0 && process.env.DISCORD_VOICE_CHANNEL_ID) {
+                 targetConnectionChannels = [process.env.DISCORD_VOICE_CHANNEL_ID];
              }
           }
-          if (shouldBeConnected) targetConnectionChannels = nextEvent.channelIds || [];
       }
 
       // Check active voice queues
