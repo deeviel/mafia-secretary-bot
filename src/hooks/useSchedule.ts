@@ -1,14 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { speech } from '../lib/speech';
+import { ScheduledEvent } from '../types';
 
-export interface ScheduledEvent {
-  id: string;
-  name: string;
-  time: string; // "HH:mm" in 24h format
-  enabled: boolean;
-  channelIds?: string[];
-  days?: number[];
-}
+export type { ScheduledEvent };
 
 export function useSchedule(
   events: ScheduledEvent[],

@@ -6,8 +6,8 @@ import os from "os";
 import { WebSocketServer } from "ws";
 
 import { createServer as createViteServer } from "vite";
-import { initDiscordBot, getAvailableVoiceChannels, isDiscordConnected } from "./discordBot.js";
-import { ScheduledEvent } from "./src/hooks/useSchedule.js";
+import { initDiscordBot, getAvailableVoiceChannels, isDiscordConnected, playAudioInVoiceChannels } from "./discordBot.js";
+import { ScheduledEvent, DiscordBotSettings } from "./src/types.js";
 
 dotenv.config();
 

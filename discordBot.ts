@@ -7,14 +7,15 @@ import {
   VoiceConnectionStatus,
   getVoiceConnection,
   entersState,
-  StreamType
+  StreamType,
+  NoSubscriberBehavior
 } from '@discordjs/voice';
 import * as googleTTS from 'google-tts-api';
-import { ScheduledEvent } from './src/hooks/useSchedule.js';
+import { ScheduledEvent, DiscordBotSettings } from './src/types.js';
 import ffmpeg from 'ffmpeg-static';
 import path from 'path';
 import fs from 'fs';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import dns from 'dns';
 import crypto from 'crypto';
 import { Readable } from 'stream';
@@ -340,10 +341,172 @@ export function playNext(guildId: string, player: any, connection: any) {
 // Persistent Player registry
 const guildPlayers = new Map<string, any>();
 
+export function cleanWrittenText(text: string): string {
+  if (!text) return '';
+  let cleaned = text;
+
+  // Resolve @everyone and @here mentions to words
+  cleaned = cleaned.replace(/@everyone/gi, ' everyone ');
+  cleaned = cleaned.replace(/@here/gi, ' here ');
+
+  // Discord custom emojis <:name:123456789> or <a:name:123456789> -> name
+  cleaned = cleaned.replace(/<a?:([a-zA-Z0-9_]+):\d+>/g, ' $1 ');
+
+  // URLs -> "link" so TTS doesn't read out huge URL strings
+  cleaned = cleaned.replace(/https?:\/\/\S+/gi, ' link ');
+
+  // Discord spoilers ||text|| -> text
+  cleaned = cleaned.replace(/\|\|([\s\S]*?)\|\|/g, '$1');
+
+  // Markdown code blocks and inline code
+  cleaned = cleaned.replace(/```[\s\S]*?```/g, ' code block ');
+  cleaned = cleaned.replace(/`([^`]+)`/g, '$1');
+
+  // Markdown bold/italic/underline/strikethrough formatting
+  cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1');
+  cleaned = cleaned.replace(/\*([^*]+)\*/g, '$1');
+  cleaned = cleaned.replace(/__([^_]+)__/g, '$1');
+  cleaned = cleaned.replace(/~~([^~]+)~~/g, '$1');
+  cleaned = cleaned.replace(/^>+\s*/gm, '');
+
+  // Strip non-printable and zero-width characters that trip up Google TTS
+  cleaned = cleaned.replace(/[\u200B-\u200D\uFEFF]/g, '');
+
+  // Collapse repeated punctuation to single natural pauses
+  cleaned = cleaned.replace(/!{2,}/g, '!');
+  cleaned = cleaned.replace(/\?{2,}/g, '?');
+  cleaned = cleaned.replace(/\.{3,}/g, '...');
+
+  // Normalize excessive whitespace
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+
+  // Protect against overly long strings causing memory/timeout issues
+  if (cleaned.length > 1000) {
+    cleaned = cleaned.substring(0, 1000);
+  }
+
+  return cleaned;
+}
+
+export function isTaglishOrTagalog(text: string): boolean {
+  const normalized = text.toLowerCase();
+  
+  const strongTagalogWords = [
+    'po', 'opo', 'ikaw', 'kami', 'tayo', 'sila', 'natin', 'namin', 'inyo', 'kanya', 'kanila', 'dito', 'diyan', 'doon', 'kayo',
+    'gising', 'tulog', 'tara', 'laro', 'lods', 'boss', 'pre', 'gago', 'tangina', 'kupal', 'bobo', 'pucha', 'ulol',
+    'botohan', 'patay', 'buhay', 'pumatay', 'papatay', 
+    'kuya', 'ate', 'bakit', 'paano', 'kailan', 'saan', 'sino', 'salamat', 
+    'kamusta', 'kumusta', 'meron', 'mayroon', 'hindi', 'naman', 'nga', 
+    'gabi', 'umaga', 'tanghali', 'hapon', 'araw', 'oras', 'sulat', 'basa', 'magulo', 'ayos', 'basta', 
+    'talaga', 'sige', 'muna', 'pala', 'sana', 'kahit', 'mismo', 'kasi', 'dahil', 'kaya'
+  ];
+  
+  const smallWords = ['na', 'pa', 'ba', 'sa', 'ng', 'mga', 'ang', 'at', 'o', 'ako', 'ito', 'iyon', 'wala', 'oo', 'lang', 'din', 'rin', 'para'];
+
+  const words = normalized.split(/[^a-zA-Z]+/);
+  let strongCount = 0;
+  let smallCount = 0;
+
+  for (const word of words) {
+    if (strongTagalogWords.includes(word)) strongCount++;
+    else if (smallWords.includes(word)) smallCount++;
+  }
+
+  if (strongCount >= 1) return true;
+  if (smallCount >= 2) return true;
+
+  if (normalized.includes('mga') || normalized.includes('ng ') || normalized.includes(' ng ') || normalized.includes('ang ') || normalized.includes(' ang ')) {
+    return true;
+  }
+
+  return false;
+}
+
+export function applyPhonetics(text: string, lang: string): string {
+  let mapped = cleanWrittenText(text);
+
+  // Common gaming & internet acronyms expansion for natural voice
+  const acronyms: [RegExp, string][] = [
+    [/\bgg\b/gi, 'good game'],
+    [/\bggs\b/gi, 'good games'],
+    [/\bbrb\b/gi, 'be right back'],
+    [/\bafk\b/gi, 'A F K'],
+    [/\bomg\b/gi, 'oh my god'],
+    [/\bidk\b/gi, "I don't know"],
+    [/\btbh\b/gi, 'to be honest'],
+    [/\brn\b/gi, 'right now'],
+    [/\bbtw\b/gi, 'by the way'],
+    [/\bpls\b/gi, 'please'],
+    [/\bplz\b/gi, 'please'],
+    [/\bty\b/gi, 'thank you'],
+    [/\btysm\b/gi, 'thank you so much'],
+    [/\bw\/\b/gi, 'with'],
+    [/\bw\/o\b/gi, 'without'],
+    [/\bvc\b/gi, 'voice chat'],
+    [/\bmsg\b/gi, 'message'],
+    [/\bdms?\b/gi, 'direct message']
+  ];
+
+  for (const [regex, replacement] of acronyms) {
+    mapped = mapped.replace(regex, replacement);
+  }
+
+  // Laughing phonetics globally
+  mapped = mapped.replace(/\b(ha){2,}h?\b/gi, "ha ha ha ha");
+  mapped = mapped.replace(/\b(he){2,}h?\b/gi, "hehe hehe");
+  mapped = mapped.replace(/\b(ja){2,}j?\b/gi, "ha ha ha");
+  mapped = mapped.replace(/\blol+\b/gi, "lol");
+  mapped = mapped.replace(/\blmao+\b/gi, "lmao");
+
+  if (lang.startsWith('tl') || lang.startsWith('fil')) {
+    mapped = mapped.replace(/\btangina\b/gi, "tang ina");
+    mapped = mapped.replace(/\btanginamo\b/gi, "tang ina mo");
+    mapped = mapped.replace(/\bgago\b/gi, "ga go");
+    mapped = mapped.replace(/\bulol\b/gi, "u lol");
+    mapped = mapped.replace(/\bpucha\b/gi, "pu tsha");
+    mapped = mapped.replace(/\bbobo\b/gi, "bo bo");
+    mapped = mapped.replace(/\bpaps\b/gi, "paps");
+    mapped = mapped.replace(/\blods\b/gi, "lods");
+    mapped = mapped.replace(/\bpre\b/gi, "pre");
+  }
+  return mapped;
+}
+
+export function transcodeMp3BufferToOpusOgg(mp3Buf: Buffer, oggPath: string): boolean {
+  if (!ffmpeg) return false;
+  const tempMp3 = oggPath + `.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp.mp3`;
+  try {
+    fs.writeFileSync(tempMp3, mp3Buf);
+    const proc = spawnSync(ffmpeg, [
+      '-y',
+      '-i', tempMp3,
+      '-c:a', 'libopus',
+      '-b:a', '64k',
+      '-ar', '48000',
+      '-ac', '2',
+      oggPath
+    ]);
+    if (proc.status === 0 && fs.existsSync(oggPath)) {
+      const stats = fs.statSync(oggPath);
+      if (stats.size > 100) return true;
+    }
+  } catch (e: any) {
+    debugLog(`Transcode to Opus OGG note: ${e.message}`);
+  } finally {
+    try { if (fs.existsSync(tempMp3)) fs.unlinkSync(tempMp3); } catch (e) {}
+  }
+  return false;
+}
+
 export function getOrCreateGuildPlayer(guildId: string, connection: any) {
   let player = guildPlayers.get(guildId);
   if (!player) {
-    player = createAudioPlayer();
+    player = createAudioPlayer({
+      behaviors: {
+        noSubscriber: NoSubscriberBehavior.Play,
+        maxMissedFrames: 250
+      }
+    });
     guildPlayers.set(guildId, player);
     
     player.on('error', (error: any) => {
@@ -352,26 +515,35 @@ export function getOrCreateGuildPlayer(guildId: string, connection: any) {
     });
 
     player.on(AudioPlayerStatus.Idle, () => {
-      // Small delay helps Discord not cut off the end of speech abruptly
-      const delay = player.__currentItem?.noDelay ? 0 : 500;
+      // Small buffer delay helps Discord not cut off the end of speech abruptly
+      const delay = player.__currentItem?.noDelay ? 0 : 350;
       setTimeout(() => {
         playNext(guildId, player, connection);
       }, delay);
     });
   }
 
-  
   // Resubscribe if the connection changed
   connection.subscribe(player);
   return player;
 }
 
 const GODFATHER_CACHE_PATH = path.join(process.cwd(), 'godfather-theme-15s.mp3');
+const GODFATHER_OGG_PATH = path.join(process.cwd(), 'godfather-theme-15s.ogg');
 
 export async function ensureGodfatherThemeCached(): Promise<string> {
+  if (fs.existsSync(GODFATHER_OGG_PATH) && fs.statSync(GODFATHER_OGG_PATH).size > 1000) {
+    return GODFATHER_OGG_PATH;
+  }
   if (fs.existsSync(GODFATHER_CACHE_PATH)) {
     const stats = fs.statSync(GODFATHER_CACHE_PATH);
     if (stats.size > 1000) {
+      try {
+        const buf = fs.readFileSync(GODFATHER_CACHE_PATH);
+        if (transcodeMp3BufferToOpusOgg(buf, GODFATHER_OGG_PATH)) {
+          return GODFATHER_OGG_PATH;
+        }
+      } catch (e) {}
       return GODFATHER_CACHE_PATH;
     }
   }
@@ -399,23 +571,32 @@ const cachedSpeechPaths = new Map<string, string>();
 export async function preCacheSpeechSounds(): Promise<void> {
   debugLog("Pre-caching standard alert sounds...");
   for (const item of cacheList) {
-    const targetPath = path.join(process.cwd(), `sound-cache-${item.key}.mp3`);
-    cachedSpeechPaths.set(item.key, targetPath);
+    const targetOggPath = path.join(process.cwd(), `sound-cache-${item.key}.ogg`);
+    const targetMp3Path = path.join(process.cwd(), `sound-cache-${item.key}.mp3`);
     
-    if (fs.existsSync(targetPath)) {
-      const stats = fs.statSync(targetPath);
-      if (stats.size > 100) {
-        continue;
-      }
+    if (fs.existsSync(targetOggPath) && fs.statSync(targetOggPath).size > 100) {
+      cachedSpeechPaths.set(item.key, targetOggPath);
+      continue;
+    }
+    if (fs.existsSync(targetMp3Path) && fs.statSync(targetMp3Path).size > 100) {
+      cachedSpeechPaths.set(item.key, targetMp3Path);
+      continue;
     }
     
     try {
       const url = getAudioUrl(item.text);
       const res = await fetch(url);
       if (res.ok) {
-        const arrayBuf = await res.arrayBuffer();
-        fs.writeFileSync(targetPath, Buffer.from(arrayBuf));
-        debugLog(`Pre-cached speech voice: "${item.text}" to ${targetPath}`);
+        const arrayBuf = Buffer.from(await res.arrayBuffer());
+        const opusSuccess = transcodeMp3BufferToOpusOgg(arrayBuf, targetOggPath);
+        if (opusSuccess) {
+          cachedSpeechPaths.set(item.key, targetOggPath);
+          debugLog(`Pre-cached native Opus speech voice: "${item.text}" to ${targetOggPath}`);
+        } else {
+          fs.writeFileSync(targetMp3Path, arrayBuf);
+          cachedSpeechPaths.set(item.key, targetMp3Path);
+          debugLog(`Pre-cached MP3 speech voice: "${item.text}" to ${targetMp3Path}`);
+        }
       } else {
         debugLog(`Failed to pre-cache "${item.text}" with code ${res.status}`);
       }
@@ -432,6 +613,8 @@ export async function preCacheSpeechSounds(): Promise<void> {
 }
 
 export async function getOrCacheSpeechSound(text: string, lang: string, disableAutoDetect = false): Promise<string | null> {
+  if (!text || !text.trim()) return null;
+
   let resolvedLang = lang ? lang.toLowerCase().replace('_', '-') : 'en';
   if (resolvedLang === 'fil') {
     resolvedLang = 'tl';
@@ -447,33 +630,61 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
     }
   }
 
-  const hash = crypto.createHash('md5').update(text + resolvedLang).digest('hex');
-  const targetPath = path.join(process.cwd(), `sound-cache-${hash}.mp3`);
+  const spokenText = applyPhonetics(text, resolvedLang);
+  if (!spokenText || !spokenText.trim()) return null;
+
+  const hash = crypto.createHash('md5').update(spokenText + resolvedLang).digest('hex');
+  const targetOggPath = path.join(process.cwd(), `sound-cache-${hash}.ogg`);
+  const targetMp3Path = path.join(process.cwd(), `sound-cache-${hash}.mp3`);
   
-  if (fs.existsSync(targetPath)) {
-    const stats = fs.statSync(targetPath);
-    if (stats.size > 100) {
-      return targetPath;
-    }
+  if (fs.existsSync(targetOggPath) && fs.statSync(targetOggPath).size > 100) {
+    return targetOggPath;
+  }
+  if (fs.existsSync(targetMp3Path) && fs.statSync(targetMp3Path).size > 100) {
+    return targetMp3Path;
   }
   
-  const spokenText = applyPhonetics(text, resolvedLang);
-  
   try {
-    const url = googleTTS.getAudioUrl(spokenText, {
-      lang: resolvedLang,
-      slow: false,
-      host: 'https://translate.google.com',
-    });
-    
-    const res = await fetch(url);
-    if (res.ok) {
-      const arrayBuf = await res.arrayBuffer();
-      fs.writeFileSync(targetPath, Buffer.from(arrayBuf));
-      return targetPath;
+    let arrayBuf: Buffer;
+
+    if (spokenText.length <= 190) {
+      const url = googleTTS.getAudioUrl(spokenText, {
+        lang: resolvedLang,
+        slow: false,
+        host: 'https://translate.google.com',
+      });
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Google TTS returned status ${res.status}`);
+      arrayBuf = Buffer.from(await res.arrayBuffer());
+    } else {
+      // Safely chunk multi-sentence and long messages beyond Google TTS's 200-char limit
+      const urls = googleTTS.getAllAudioUrls(spokenText, {
+        lang: resolvedLang,
+        slow: false,
+        host: 'https://translate.google.com',
+        splitPunct: '.,!?:;\n '
+      });
+      const buffers = await Promise.all(
+        urls.map(async item => {
+          const res = await fetch(item.url);
+          if (!res.ok) throw new Error(`Google TTS chunk returned status ${res.status}`);
+          return Buffer.from(await res.arrayBuffer());
+        })
+      );
+      arrayBuf = Buffer.concat(buffers);
     }
+
+    // High performance optimization: Transcode to native Opus OGG to eliminate real-time CPU spikes
+    const opusSuccess = transcodeMp3BufferToOpusOgg(arrayBuf, targetOggPath);
+    if (opusSuccess) {
+      return targetOggPath;
+    }
+
+    // Fallback: Save MP3
+    fs.writeFileSync(targetMp3Path, arrayBuf);
+    return targetMp3Path;
   } catch (err: any) {
-    debugLog(`Dynamic pre-cache failed for "${text}": ${err.message}`);
+    debugLog(`Dynamic audio generation failed for "${text}": ${err.message}`);
   }
   return null;
 }
@@ -504,12 +715,12 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       const player = getOrCreateGuildPlayer(guildId, connection);
       
       const createResource = () => {
-        const resource = createAudioResource(filePath, {
-          inputType: StreamType.Arbitrary,
-          inlineVolume: false // Forced false to prevent extreme CPU drain/stuttering in sandbox
+        const ext = path.extname(filePath).toLowerCase();
+        const isOgg = ext === '.ogg';
+        const resource = createAudioResource(isOgg ? fs.createReadStream(filePath) : filePath, {
+          inputType: isOgg ? StreamType.OggOpus : StreamType.Arbitrary,
+          inlineVolume: false // Native streaming bypassed JS-transformer overhead
         });
-
-        // Volume adjustments disabled for performance in sandbox environment
         return resource;
       };
 
@@ -543,18 +754,6 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
 
 export function isDiscordConnected() {
   return !!(client && client.isReady());
-}
-
-export interface DiscordBotSettings {
-  warnings: number[];
-  voiceCountdown: boolean;
-  timezone?: string;
-  voiceLang?: string;
-  voiceStartText?: string;
-  warningAudioOffsetSec?: number;
-  warningAudioFileName?: string;
-  warningAudioVolume?: number;
-  enableWarningAudio?: boolean;
 }
 
 let isInitializing = false;
@@ -650,7 +849,7 @@ export async function initDiscordBot(
                 debugLog(`Interactions command (/ss) triggered by ${interaction.user.tag} for: "${textToSpeak}"`);
                 const cleanSpeech = await resolveMentions(textToSpeak, interaction.guild);
                 await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en');
-                await interaction.editReply({ content: `🗣️ *Speaking:* "${textToSpeak}"` }).catch(() => {});
+                await interaction.editReply({ content: `🗣️ *Speaking:* "${cleanWrittenText(textToSpeak)}"` }).catch(() => {});
               } catch (playErr: any) {
                 debugLog(`Failed to speak via interactions: ${playErr.message}`);
                 await interaction.editReply({ content: `❌ Stalled voice stream: ${playErr.message}` }).catch(() => {});
@@ -671,20 +870,11 @@ export async function initDiscordBot(
             if (!message.guild || message.author.bot) return;
 
             const content = message.content.trim();
-            let textToSpeak = '';
-            
-            // Match clean /ss as a fast alternate, !ss, .ss, or ss prefix-less commands
-            const lower = content.toLowerCase();
-            if (lower.startsWith('ss ')) {
-              textToSpeak = content.substring(3).trim();
-            } else if (lower.startsWith('!ss ')) {
-              textToSpeak = content.substring(4).trim();
-            } else if (lower.startsWith('.ss ')) {
-              textToSpeak = content.substring(4).trim();
-            } else if (lower.startsWith('/ss ')) {
-              textToSpeak = content.substring(4).trim();
-            }
+            // Flexible prefix regex matching: ss, !ss, /ss, .ss, ?ss, tts, !tts, .tts, etc.
+            const prefixMatch = content.match(/^(?:[!./?])?(?:ss|tts)\s+([\s\S]+)$/i);
+            if (!prefixMatch) return;
 
+            const textToSpeak = prefixMatch[1].trim();
             if (!textToSpeak) return;
 
             // Get guild member
@@ -692,9 +882,9 @@ export async function initDiscordBot(
             const voiceChannel = member?.voice?.channel;
             if (voiceChannel) {
               const chName = 'name' in message.channel ? (message.channel as any).name : 'unknown-channel';
-              debugLog(`Plain-text text transmission triggered by ${message.author.tag} in channel ${chName}: "${textToSpeak}"`);
+              debugLog(`Plain-text text transmission triggered by ${message.author.tag} in channel #${chName}: "${textToSpeak}"`);
               
-              // Instantly react to the Discord message for beautiful, fast non-blocking feedback!
+              // Instantly react to the Discord message for fast visual feedback
               message.react('🗣️').catch(() => {});
               
               const cleanSpeech = await resolveMentions(textToSpeak, message.guild);
@@ -779,57 +969,6 @@ export function getAvailableVoiceChannels() {
     });
   });
   return channels;
-}
-
-function isTaglishOrTagalog(text: string): boolean {
-  const normalized = text.toLowerCase();
-  
-  const strongTagalogWords = [
-    'po', 'opo', 'ikaw', 'kami', 'tayo', 'sila', 'natin', 'namin', 'inyo', 'kanya', 'kanila', 'dito', 'diyan', 'doon', 'kayo',
-    'gising', 'tulog', 'tara', 'laro', 'lods', 'boss', 'pre', 'gago', 'tangina', 'kupal', 'bobo', 'pucha', 'ulol',
-    'botohan', 'patay', 'buhay', 'pumatay', 'papatay', 
-    'kuya', 'ate', 'bakit', 'paano', 'kailan', 'saan', 'sino', 'salamat', 
-    'kamusta', 'kumusta', 'meron', 'mayroon', 'hindi', 'naman', 'nga', 
-    'gabi', 'umaga', 'tanghali', 'hapon', 'araw', 'oras', 'sulat', 'basa', 'magulo', 'ayos', 'basta', 
-    'talaga', 'sige', 'muna', 'pala', 'sana', 'kahit', 'mismo', 'kasi', 'dahil', 'kaya'
-  ];
-  
-  const smallWords = ['na', 'pa', 'ba', 'sa', 'ng', 'mga', 'ang', 'at', 'o', 'ako', 'ito', 'iyon', 'wala', 'oo', 'lang', 'din', 'rin', 'para'];
-
-  const words = normalized.split(/[^a-zA-Z]+/);
-  let strongCount = 0;
-  let smallCount = 0;
-
-  for (const word of words) {
-    if (strongTagalogWords.includes(word)) strongCount++;
-    else if (smallWords.includes(word)) smallCount++;
-  }
-
-  if (strongCount >= 1) return true;
-  if (smallCount >= 2) return true;
-
-  if (normalized.includes('mga') || normalized.includes('ng ') || normalized.includes(' ng ') || normalized.includes('ang ') || normalized.includes(' ang ')) {
-    return true;
-  }
-
-  return false;
-}
-
-function applyPhonetics(text: string, lang: string): string {
-  let mapped = text;
-  // Laughing phonetics globally
-  mapped = mapped.replace(/\b(ha){2,}h?\b/gi, "ha ha ha ha ha ha");
-  mapped = mapped.replace(/\b(he){2,}h?\b/gi, "hehe hehe hehe");
-
-  if (lang.startsWith('tl') || lang.startsWith('fil')) {
-    mapped = mapped.replace(/\btangina\b/gi, "tang ina");
-    mapped = mapped.replace(/\btanginamo\b/gi, "tang ina mo");
-    mapped = mapped.replace(/\bgago\b/gi, "ga go");
-    mapped = mapped.replace(/\bulol\b/gi, "u lol");
-    mapped = mapped.replace(/\bpucha\b/gi, "pu tsha");
-    mapped = mapped.replace(/\bbobo\b/gi, "bo bo");
-  }
-  return mapped;
 }
 
 export async function testVoice(channelId: string, lang = 'en') {
