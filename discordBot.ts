@@ -66,6 +66,26 @@ let client: Client | null = null;
 const activeGuildIds = new Set<string>();
 let lastAudioPlayTime = 0;
 
+// Automatic cache wipe every 6 hours
+setInterval(() => {
+  try {
+    const cwd = process.cwd();
+    const files = fs.readdirSync(cwd);
+    let wiped = 0;
+    for (const file of files) {
+      if (file.startsWith('sound-cache-') && (file.endsWith('.ogg') || file.endsWith('.mp3'))) {
+        try {
+          fs.unlinkSync(path.join(cwd, file));
+          wiped++;
+        } catch (e) {}
+      }
+    }
+    if (wiped > 0) debugLog(`Scheduled cache wipe completed: Removed ${wiped} files.`);
+  } catch (err) {
+    debugLog(`Scheduled cache wipe failed: ${err}`);
+  }
+}, 6 * 60 * 60 * 1000);
+
 async function resolveMentions(text: string, guild: any): Promise<string> {
   if (!text) return text;
   let resolved = text;
