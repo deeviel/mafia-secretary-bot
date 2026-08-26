@@ -401,38 +401,94 @@ export function cleanWrittenText(text: string): string {
   return cleaned;
 }
 
-export function isTaglishOrTagalog(text: string): boolean {
-  const normalized = text.toLowerCase();
-  
-  const strongTagalogWords = [
-    'po', 'opo', 'ikaw', 'kami', 'tayo', 'sila', 'natin', 'namin', 'inyo', 'kanya', 'kanila', 'dito', 'diyan', 'doon', 'kayo',
-    'gising', 'tulog', 'tara', 'laro', 'lods', 'boss', 'pre', 'gago', 'tangina', 'kupal', 'bobo', 'pucha', 'ulol',
-    'botohan', 'patay', 'buhay', 'pumatay', 'papatay', 
-    'kuya', 'ate', 'bakit', 'paano', 'kailan', 'saan', 'sino', 'salamat', 
-    'kamusta', 'kumusta', 'meron', 'mayroon', 'hindi', 'naman', 'nga', 
-    'gabi', 'umaga', 'tanghali', 'hapon', 'araw', 'oras', 'sulat', 'basa', 'magulo', 'ayos', 'basta', 
-    'talaga', 'sige', 'muna', 'pala', 'sana', 'kahit', 'mismo', 'kasi', 'dahil', 'kaya'
-  ];
-  
-  const smallWords = ['na', 'pa', 'ba', 'sa', 'ng', 'mga', 'ang', 'at', 'o', 'ako', 'ito', 'iyon', 'wala', 'oo', 'lang', 'din', 'rin', 'para'];
+// High-accuracy linguistic dictionaries for English vs Tagalog detection
+const STRONG_TAGALOG_WORDS = new Set([
+  'ako', 'ikaw', 'kami', 'tayo', 'sila', 'natin', 'namin', 'inyo', 'kanya', 'kanila',
+  'dito', 'diyan', 'doon', 'nito', 'niyan', 'noon', 'ganito', 'ganyan', 'ganoon', 'eto', 'ayan', 'ayun',
+  'bakit', 'paano', 'kailan', 'saan', 'sino', 'kanino', 'nasaan', 'ano', 'ilan', 'alin',
+  'hindi', 'hinde', 'wala', 'meron', 'mayroon', 'huwag', 'wag', 'ayaw', 'gusto', 'nais', 'ibig', 'pwede', 'puwede', 'maaari', 'dapat', 'kailangan',
+  'naman', 'nga', 'sana', 'yata', 'tuloy', 'muna', 'pala', 'kasi', 'dahil', 'kaya', 'bago', 'habang', 'upang', 'ngunit', 'subalit', 'pero', 'kahit',
+  'salamat', 'kamusta', 'kumusta', 'magandang', 'umaga', 'tanghali', 'hapon', 'gabi', 'araw', 'oras',
+  'kuya', 'ate', 'lods', 'boss', 'pre', 'tol', 'paps', 'gago', 'tangina', 'tanginamo', 'kupal', 'bobo', 'pucha', 'ulol',
+  'tara', 'gising', 'tulog', 'kain', 'inom', 'alis', 'pasok', 'punta', 'pumunta', 'papasok', 'balik', 'bumalik',
+  'gawa', 'gumawa', 'bili', 'bumili', 'bayad', 'magbayad', 'hintay', 'maghintay', 'usap', 'magusap', 'sabi', 'sinabi',
+  'tanong', 'sagot', 'alam', 'intindi', 'nood', 'manood', 'basa', 'magbasa', 'sulat', 'magsulat', 'laro', 'maglaro',
+  'panalo', 'talo', 'patay', 'buhay', 'pumatay', 'botohan', 'ayos', 'basta', 'talaga', 'sige', 'mismo',
+  'sobra', 'grabe', 'sayang', 'ingat', 'tulong', 'sanay', 'tagal', 'sandali', 'saglit', 'mukha', 'lahat'
+]);
 
-  const words = normalized.split(/[^a-zA-Z]+/);
-  let strongCount = 0;
-  let smallCount = 0;
+const MINOR_TAGALOG_WORDS = new Set([
+  'ang', 'mga', 'ng', 'sa', 'kay', 'kina', 'ni', 'nina', 'si', 'sina', 'ay',
+  'na', 'pa', 'ba', 'din', 'rin', 'daw', 'raw', 'po', 'opo', 'ho', 'oho', 'lang', 'lamang',
+  'ko', 'mo', 'ka', 'kayo', 'siya'
+]);
+
+const STRONG_ENGLISH_WORDS = new Set([
+  'the', 'this', 'that', 'these', 'those',
+  'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
+  'have', 'has', 'had', 'having', 'do', 'does', 'did', 'done', 'doing',
+  'will', 'would', 'shall', 'should', 'can', 'could', 'may', 'might', 'must',
+  'they', 'them', 'their', 'theirs', 'you', 'your', 'yours', 'we', 'our', 'ours', 'he', 'she', 'him', 'her', 'his', 'hers', 'it', 'its',
+  'who', 'whom', 'whose', 'which', 'what', 'where', 'when', 'why', 'how',
+  'good', 'morning', 'evening', 'night', 'afternoon', 'hello', 'welcome', 'everyone', 'everybody',
+  'please', 'thank', 'thanks', 'meeting', 'reminder', 'minutes', 'seconds', 'hours', 'today', 'tomorrow', 'yesterday',
+  'because', 'which', 'with', 'from', 'about', 'between', 'through', 'during', 'before', 'after', 'under', 'over', 'again',
+  'start', 'starting', 'started', 'finish', 'channel', 'voice', 'check', 'status', 'system', 'server', 'online', 'offline',
+  'great', 'awesome', 'nice', 'cool', 'much', 'many', 'very', 'always', 'never', 'still', 'already', 'think', 'know', 'want', 'need'
+]);
+
+const STANDARD_ENGLISH_WORDS = new Set([
+  'a', 'an', 'and', 'but', 'if', 'or', 'as', 'until', 'while', 'of', 'in', 'on', 'at', 'by', 'for', 'to', 'up', 'down', 'out', 'off',
+  'i', 'me', 'my', 'mine', 'all', 'any', 'both', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so', 'than', 'too',
+  'hi', 'hey', 'team', 'session', 'end', 'time', 'schedule', 'ready', 'now', 'later', 'here', 'there',
+  'join', 'leave', 'test', 'listen', 'speak', 'message', 'chat', 'clear', 'get', 'win', 'game', 'play', 'work', 'working',
+  'see', 'look', 'come', 'go', 'take', 'give', 'make', 'use', 'find', 'tell', 'ask', 'seem', 'feel', 'try', 'call', 'help', 'talk', 'turn', 'show', 'hear', 'let', 'put', 'say', 'said',
+  'fine', 'bad', 'fast', 'slow', 'sure', 'ok', 'okay', 'yes', 'bro', 'dude', 'guys', 'man', 'people', 'day', 'thing', 'things', 'way', 'well', 'back', 'even', 'just', 'right', 'first', 'last', 'new', 'old', 'big', 'small', 'long', 'little',
+  'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'hundred', 'thousand'
+]);
+
+export function detectSentenceLanguage(text: string, preferredLang = 'en'): string {
+  if (!text || !text.trim()) return preferredLang || 'en';
+
+  const cleaned = cleanWrittenText(text);
+  const words = cleaned.toLowerCase().match(/[a-z0-9]+/g) || [];
+  if (words.length === 0) return preferredLang || 'en';
+
+  let tagalogScore = 0;
+  let englishScore = 0;
 
   for (const word of words) {
-    if (strongTagalogWords.includes(word)) strongCount++;
-    else if (smallWords.includes(word)) smallCount++;
+    if (STRONG_TAGALOG_WORDS.has(word)) {
+      tagalogScore += 2;
+    } else if (MINOR_TAGALOG_WORDS.has(word)) {
+      tagalogScore += 1;
+    } else if (/^(mag|nag|pag|pinag|nakipag|makipag|naka|maka|nagpa|magpa|pinapa|napag|mapag)[a-z]{3,}$/i.test(word) && !STANDARD_ENGLISH_WORDS.has(word) && !STRONG_ENGLISH_WORDS.has(word)) {
+      tagalogScore += 2;
+    }
+
+    if (STRONG_ENGLISH_WORDS.has(word)) {
+      englishScore += 2;
+    } else if (STANDARD_ENGLISH_WORDS.has(word)) {
+      englishScore += 1;
+    } else if (/(ing|tion|ment|ness|ly|able|ible|ive|ous|ize|ised|ized)$/i.test(word) && word.length >= 5) {
+      englishScore += 1;
+    }
   }
 
-  if (strongCount >= 1) return true;
-  if (smallCount >= 2) return true;
-
-  if (normalized.includes('mga') || normalized.includes('ng ') || normalized.includes(' ng ') || normalized.includes('ang ') || normalized.includes(' ang ')) {
-    return true;
+  // If majority is English or tied, strictly use natural English voice
+  if (englishScore >= tagalogScore) {
+    if (preferredLang && preferredLang.startsWith('en')) {
+      return preferredLang;
+    }
+    return 'en';
   }
 
-  return false;
+  // Only use Tagalog voice when the sentence is predominantly Tagalog/Filipino
+  return 'tl';
+}
+
+export function isTaglishOrTagalog(text: string): boolean {
+  return detectSentenceLanguage(text) === 'tl';
 }
 
 export function applyPhonetics(text: string, lang: string): string {
@@ -454,22 +510,47 @@ export function applyPhonetics(text: string, lang: string): string {
   const acronyms: [RegExp, string][] = [
     [/\bgg\b/gi, 'good game'],
     [/\bggs\b/gi, 'good games'],
+    [/\bggwp\b/gi, 'good game well played'],
+    [/\bglhf\b/gi, 'good luck have fun'],
+    [/\bwp\b/gi, 'well played'],
     [/\bbrb\b/gi, 'be right back'],
-    [/\bafk\b/gi, 'A F K'],
+    [/\bafk\b/gi, 'away from keyboard'],
     [/\bomg\b/gi, 'oh my god'],
     [/\bidk\b/gi, "I don't know"],
+    [/\bidc\b/gi, "I don't care"],
     [/\btbh\b/gi, 'to be honest'],
+    [/\bimho\b/gi, 'in my humble opinion'],
+    [/\bimo\b/gi, 'in my opinion'],
     [/\brn\b/gi, 'right now'],
     [/\bbtw\b/gi, 'by the way'],
     [/\bpls\b/gi, 'please'],
     [/\bplz\b/gi, 'please'],
     [/\bty\b/gi, 'thank you'],
+    [/\bthx\b/gi, 'thanks'],
     [/\btysm\b/gi, 'thank you so much'],
+    [/\bnvm\b/gi, 'nevermind'],
+    [/\bfyi\b/gi, 'for your information'],
+    [/\basap\b/gi, 'as soon as possible'],
     [/\bw\/\b/gi, 'with'],
     [/\bw\/o\b/gi, 'without'],
     [/\bvc\b/gi, 'voice chat'],
     [/\bmsg\b/gi, 'message'],
-    [/\bdms?\b/gi, 'direct message']
+    [/\bdms?\b/gi, 'direct message'],
+    [/\blmk\b/gi, 'let me know'],
+    [/\bnp\b/gi, 'no problem'],
+    [/\bofc\b/gi, 'of course'],
+    [/\bfr\b/gi, 'for real'],
+    [/\bfrfr\b/gi, 'for real for real'],
+    [/\bngl\b/gi, 'not gonna lie'],
+    [/\bwdym\b/gi, 'what do you mean'],
+    [/\bsmh\b/gi, 'shaking my head'],
+    [/\bwtf\b/gi, 'what the f'],
+    [/\bstfu\b/gi, 'shut the f up'],
+    [/\bttyl\b/gi, 'talk to you later'],
+    [/\birl\b/gi, 'in real life'],
+    [/\bpov\b/gi, 'point of view'],
+    [/\bdps\b/gi, 'damage per second'],
+    [/\baoe\b/gi, 'area of effect']
   ];
 
   for (const [regex, replacement] of acronyms) {
@@ -645,14 +726,14 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
     resolvedLang = 'tl';
   }
   
-  if (!disableAutoDetect && (resolvedLang.startsWith('tl') || resolvedLang.startsWith('fil') || isTaglishOrTagalog(text))) {
-    resolvedLang = 'tl';
-  } else {
-    const googleSupportsSub = ['en-gb', 'en-us', 'en-au', 'en-ca', 'en-in', 'pt-br', 'zh-cn', 'zh-tw', 'es-es', 'es-mx', 'fr-fr', 'de-de'];
-    if (!googleSupportsSub.includes(resolvedLang)) {
-      if (resolvedLang.startsWith('en')) resolvedLang = 'en';
-      else resolvedLang = resolvedLang.split('-')[0];
-    }
+  if (!disableAutoDetect) {
+    resolvedLang = detectSentenceLanguage(text, resolvedLang);
+  }
+
+  const googleSupportsSub = ['en-gb', 'en-us', 'en-au', 'en-ca', 'en-in', 'pt-br', 'zh-cn', 'zh-tw', 'es-es', 'es-mx', 'fr-fr', 'de-de'];
+  if (!googleSupportsSub.includes(resolvedLang)) {
+    if (resolvedLang.startsWith('en')) resolvedLang = 'en';
+    else resolvedLang = resolvedLang.split('-')[0];
   }
 
   const spokenText = applyPhonetics(text, resolvedLang);
