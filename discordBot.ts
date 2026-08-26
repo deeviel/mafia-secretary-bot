@@ -16,6 +16,7 @@ import ffmpeg from 'ffmpeg-static';
 import path from 'path';
 import fs from 'fs';
 import { spawn, spawnSync } from 'child_process';
+import numberToWords from 'number-to-words';
 import dns from 'dns';
 import crypto from 'crypto';
 import { Readable } from 'stream';
@@ -246,6 +247,7 @@ export async function ensureVoiceConnectionReady(connection: any, channel: any):
     debugLog(`Waiting for Voice Connection to become READY in channel "${channel.name}"...`);
     // Standard 10s wait for GCP Cloud Run / Sandbox networks
     await entersState(connection, VoiceConnectionStatus.Ready, 10000);
+    connection.__lastReadyTime = Date.now();
     debugLog(`Voice Connection is now READY in channel "${channel.name}"`);
     return true;
   } catch (err: any) {
@@ -326,15 +328,26 @@ export function playNext(guildId: string, player: any, connection: any) {
   guildIsPlaying.set(guildId, true);
   const nextItem = queue.shift();
   player.__currentItem = nextItem;
-  try {
-    const resource = nextItem!.createResource();
-    player.play(resource);
-    if (nextItem!.onStart) {
-      nextItem!.onStart(player);
+
+  const executePlay = () => {
+    try {
+      const resource = nextItem!.createResource();
+      player.play(resource);
+      if (nextItem!.onStart) {
+        nextItem!.onStart(player);
+      }
+    } catch (err) {
+      debugLog(`Failed to create/play resource for guild ${guildId}: ${err}`);
+      playNext(guildId, player, connection);
     }
-  } catch (err) {
-    debugLog(`Failed to create/play resource for guild ${guildId}: ${err}`);
-    playNext(guildId, player, connection);
+  };
+
+  // Prevent WebRTC from cutting off the start of sentences on fresh connections
+  const recentlyConnected = Date.now() - (connection.__lastReadyTime || 0) < 2000;
+  if (recentlyConnected && !nextItem!.noDelay) {
+    setTimeout(executePlay, 750); // Give Discord UDP stream time to sync up
+  } else {
+    executePlay();
   }
 }
 
@@ -425,6 +438,18 @@ export function isTaglishOrTagalog(text: string): boolean {
 export function applyPhonetics(text: string, lang: string): string {
   let mapped = cleanWrittenText(text);
 
+  // Convert numbers to English words to prevent tagalog reading
+  mapped = mapped.replace(/\b\d+\b/g, (match) => {
+    try {
+      if (match.length > 15) return match; // avoid max safe integer issues
+      const num = parseInt(match, 10);
+      if (isNaN(num)) return match;
+      return numberToWords.toWords(num).replace(/-/g, ' ');
+    } catch (e) {
+      return match;
+    }
+  });
+
   // Common gaming & internet acronyms expansion for natural voice
   const acronyms: [RegExp, string][] = [
     [/\bgg\b/gi, 'good game'],
@@ -452,9 +477,9 @@ export function applyPhonetics(text: string, lang: string): string {
   }
 
   // Laughing phonetics globally
-  mapped = mapped.replace(/\b(ha){2,}h?\b/gi, "ha ha ha ha");
-  mapped = mapped.replace(/\b(he){2,}h?\b/gi, "hehe hehe");
-  mapped = mapped.replace(/\b(ja){2,}j?\b/gi, "ha ha ha");
+  mapped = mapped.replace(/\b(ha){2,}h?\b/gi, "HA HA");
+  mapped = mapped.replace(/\b(he){2,}h?\b/gi, "HE HE");
+  mapped = mapped.replace(/\b(ja){2,}j?\b/gi, "HA HA");
   mapped = mapped.replace(/\blol+\b/gi, "lol");
   mapped = mapped.replace(/\blmao+\b/gi, "lmao");
 
@@ -516,7 +541,7 @@ export function getOrCreateGuildPlayer(guildId: string, connection: any) {
 
     player.on(AudioPlayerStatus.Idle, () => {
       // Small buffer delay helps Discord not cut off the end of speech abruptly
-      const delay = player.__currentItem?.noDelay ? 0 : 350;
+      const delay = player.__currentItem?.noDelay ? 0 : 800; // Increased to 800ms to completely prevent cutoff
       setTimeout(() => {
         playNext(guildId, player, connection);
       }, delay);

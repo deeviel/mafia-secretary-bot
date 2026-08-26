@@ -63,9 +63,30 @@ try {
       Object.assign(globalSettings, prefs.settings);
     }
   }
-} catch (e) {
-  console.error("Failed to read prefs:", e);
-}
+} catch (e) {}
+
+// Periodically clean up dynamic TTS audio cache to prevent storage bloat
+setInterval(() => {
+  try {
+    const files = fs.readdirSync(process.cwd());
+    const now = Date.now();
+    for (const file of files) {
+      if (file.startsWith('sound-cache-') && (file.endsWith('.ogg') || file.endsWith('.mp3'))) {
+        // MD5 hashes are 32 chars, so dynamic files have long names (length > 30)
+        // Static alert sounds (e.g., sound-cache-10.ogg) have short names and are kept
+        if (file.length > 30) {
+          const filePath = path.join(process.cwd(), file);
+          const stats = fs.statSync(filePath);
+          // Delete dynamic TTS files older than 24 hours
+          if (now - stats.mtimeMs > 24 * 60 * 60 * 1000) {
+            fs.unlinkSync(filePath);
+            console.log(`[Storage Cleanup] Deleted old TTS cache file: ${file}`);
+          }
+        }
+      }
+    }
+  } catch (e) {}
+}, 12 * 60 * 60 * 1000); // Check every 12 hours
 
 function savePrefs() {
   try {
