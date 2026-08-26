@@ -108,6 +108,11 @@ export default function App() {
   
   // Discord channels
   const [availableChannels, setAvailableChannels] = useState<{id:string, name:string, guildName:string}[]>([]);
+  const [showAllGuilds, setShowAllGuilds] = useState(false);
+
+  const displayedChannels = showAllGuilds 
+    ? availableChannels 
+    : availableChannels.filter(c => c.guildName === 'Mafia');
 
   // Adaptive in-app notification toasts
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -623,7 +628,7 @@ export default function App() {
                   </p>
                 </div>
                 
-                {availableChannels.length > 0 && (
+                {displayedChannels.length > 0 && (
                   <div className="flex flex-col gap-1.5 shrink-0">
                     <span className="text-[9px] font-mono text-slate-500 uppercase">Test Link</span>
                     <select 
@@ -648,14 +653,13 @@ export default function App() {
                       }}
                     >
                       <option value="">-- Quick Voice Test --</option>
-                      {availableChannels.map(c => (
+                      {displayedChannels.map(c => (
                         <option key={c.id} value={c.id}>{c.guildName} — {c.name}</option>
                       ))}
                     </select>
-
                     <button
                       onClick={() => {
-                        const c = availableChannels[0];
+                        const c = displayedChannels[0];
                         if (!c) return;
                         setIsTestingLatency(true);
                         setTestLatencyResult(null);
@@ -673,7 +677,7 @@ export default function App() {
                         })
                         .finally(() => setIsTestingLatency(false));
                       }}
-                      disabled={isTestingLatency || availableChannels.length === 0}
+                      disabled={isTestingLatency || displayedChannels.length === 0}
                       className="mt-1 w-full text-[10px] font-bold font-mono tracking-widest text-indigo-300 hover:text-white bg-indigo-950/30 hover:bg-indigo-900/50 border border-indigo-900/40 rounded-xl px-3 py-2 transition-all disabled:opacity-50"
                     >
                       {isTestingLatency ? 'MEASURING...' : (testLatencyResult ? `LATENCY: ${testLatencyResult}ms` : 'TEST LATENCY')}
@@ -1158,11 +1162,22 @@ export default function App() {
               </div>
 
               {/* Channel list multiselect */}
-              {availableChannels.length > 0 && (
+              {displayedChannels.length > 0 && (
                 <div className="flex flex-col gap-1.5 mt-2 border-t border-rose-950/10 pt-3">
-                  <span className="text-[10px] font-mono uppercase text-slate-500 font-semibold">Restrict to Channels:</span>
+                  <div className="flex justify-between items-center">
+                    <span className="text-[10px] font-mono uppercase text-slate-500 font-semibold">Restrict to Channels:</span>
+                    {availableChannels.length !== availableChannels.filter(c => c.guildName === 'Mafia').length && (
+                      <button 
+                        type="button" 
+                        onClick={() => setShowAllGuilds(!showAllGuilds)}
+                        className="text-[9px] font-mono font-semibold px-2 py-0.5 rounded border border-slate-700/50 text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                      >
+                        {showAllGuilds ? "SHOW MAFIA ONLY" : "SHOW ALL SERVERS"}
+                      </button>
+                    )}
+                  </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {availableChannels.map(ch => {
+                    {displayedChannels.map(ch => {
                       const isSelected = newEventChannelIds.includes(ch.id);
                       return (
                         <button

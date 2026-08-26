@@ -827,21 +827,26 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
 
       const guildId = channel.guild.id;
       let isReady = false;
+      let connection: any = null;
       
       const prevLock = connectionLocks.get(guildId) || Promise.resolve();
       const nextLock = (async () => {
         await prevLock;
-        const connection = getOrCreateVoiceConnection(channel);
+        connection = getOrCreateVoiceConnection(channel);
         isReady = await ensureVoiceConnectionReady(connection, channel);
       })();
       connectionLocks.set(guildId, nextLock.catch(() => {}));
       await nextLock;
 
-      if (!isReady) {
+      if (!connection) {
+        connection = getVoiceConnection(guildId);
+      }
+
+      if (!isReady || !connection) {
         continue;
       }
 
-      const player = getOrCreateGuildPlayer(guildId, getVoiceConnection(guildId));
+      const player = getOrCreateGuildPlayer(guildId, connection);
       
       const createResource = () => {
         const ext = path.extname(filePath).toLowerCase();
