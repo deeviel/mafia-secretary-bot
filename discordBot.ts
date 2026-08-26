@@ -807,6 +807,8 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
   return null;
 }
 
+const connectionLocks = new Map<string, Promise<void>>();
+
 export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: { volume?: number, maxDurationSec?: number, noDelay?: boolean }) {
   if (!client || !channelIds || channelIds.length === 0) {
     const fallbackId = process.env.DISCORD_VOICE_CHANNEL_ID;
@@ -823,14 +825,23 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
         continue;
       }
 
-      const connection = getOrCreateVoiceConnection(channel);
-      const isReady = await ensureVoiceConnectionReady(connection, channel);
+      const guildId = channel.guild.id;
+      let isReady = false;
+      
+      const prevLock = connectionLocks.get(guildId) || Promise.resolve();
+      const nextLock = (async () => {
+        await prevLock;
+        const connection = getOrCreateVoiceConnection(channel);
+        isReady = await ensureVoiceConnectionReady(connection, channel);
+      })();
+      connectionLocks.set(guildId, nextLock.catch(() => {}));
+      await nextLock;
+
       if (!isReady) {
         continue;
       }
 
-      const guildId = channel.guild.id;
-      const player = getOrCreateGuildPlayer(guildId, connection);
+      const player = getOrCreateGuildPlayer(guildId, getVoiceConnection(guildId));
       
       const createResource = () => {
         const ext = path.extname(filePath).toLowerCase();
