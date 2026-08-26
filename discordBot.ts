@@ -216,7 +216,7 @@ export async function ensureVoiceConnectionReady(connection: any, channel: any):
       
       const networkStateChangeHandler = (oldNetworkState: any, newNetworkState: any) => {
         const newUdp = Reflect.get(newNetworkState, 'udp');
-        clearInterval(newUdp?.keepAliveInterval);
+        // clearInterval(newUdp?.keepAliveInterval);
       };
       
       if (oldNetworking !== newNetworking) {
@@ -329,25 +329,16 @@ export function playNext(guildId: string, player: any, connection: any) {
   const nextItem = queue.shift();
   player.__currentItem = nextItem;
 
-  const executePlay = () => {
-    try {
-      const resource = nextItem!.createResource();
-      player.play(resource);
-      if (nextItem!.onStart) {
-        nextItem!.onStart(player);
-      }
-    } catch (err) {
-      debugLog(`Failed to create/play resource for guild ${guildId}: ${err}`);
-      playNext(guildId, player, connection);
-    }
-  };
 
-  // Prevent WebRTC from cutting off the start of sentences on fresh connections
-  const recentlyConnected = Date.now() - (connection.__lastReadyTime || 0) < 2000;
-  if (recentlyConnected && !nextItem!.noDelay) {
-    setTimeout(executePlay, 750); // Give Discord UDP stream time to sync up
-  } else {
-    executePlay();
+  try {
+    const resource = nextItem!.createResource();
+    player.play(resource);
+    if (nextItem!.onStart) {
+      nextItem!.onStart(player);
+    }
+  } catch (err) {
+    debugLog(`Failed to create/play resource for guild ${guildId}: ${err}`);
+    playNext(guildId, player, connection);
   }
 }
 
@@ -586,6 +577,7 @@ export function transcodeMp3BufferToOpusOgg(mp3Buf: Buffer, oggPath: string): bo
     const proc = spawnSync(ffmpeg, [
       '-y',
       '-i', tempMp3,
+      '-af', 'adelay=500|500,apad=pad_dur=0.6',
       '-c:a', 'libopus',
       '-b:a', '64k',
       '-ar', '48000',
@@ -622,7 +614,7 @@ export function getOrCreateGuildPlayer(guildId: string, connection: any) {
 
     player.on(AudioPlayerStatus.Idle, () => {
       // Small buffer delay helps Discord not cut off the end of speech abruptly
-      const delay = player.__currentItem?.noDelay ? 0 : 800; // Increased to 800ms to completely prevent cutoff
+      const delay = player.__currentItem?.noDelay ? 0 : 250; // Increased to 800ms to completely prevent cutoff
       setTimeout(() => {
         playNext(guildId, player, connection);
       }, delay);
