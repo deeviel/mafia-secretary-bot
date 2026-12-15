@@ -863,8 +863,15 @@ export default function App() {
                     className="w-full mt-2 bg-[#07090F] border border-slate-800 text-slate-300 rounded-xl px-3 py-2.5">
                     <option value="af_heart">Heart (American female)</option>
                     <option value="af_bella">Bella (American female)</option>
-                    <option value="am_adam">Adam (American male)</option>
+                    <option value="af_nicole">Nicole (American female, soft)</option>
+                    <option value="af_sarah">Sarah (American female)</option>
+                    <option value="af_aoede">Aoede (American female)</option>
+                    <option value="af_kore">Kore (American female)</option>
+                    <option value="af_sky">Sky (American female)</option>
+                    <option value="af_nova">Nova (American female)</option>
                     <option value="bf_emma">Emma (British female)</option>
+                    <option value="bf_isabella">Isabella (British female)</option>
+                    <option value="am_adam">Adam (American male)</option>
                   </select>
                 )}
                 <p className="text-[10px] text-slate-500 mt-1">Applies to Discord commands and warnings. Filipino and other non-English speech use Google TTS. The first Kokoro sample downloads the model and may take several minutes.</p>

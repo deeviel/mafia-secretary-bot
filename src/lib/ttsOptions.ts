@@ -1,4 +1,7 @@
-export const KOKORO_VOICES = ['af_heart', 'af_bella', 'am_adam', 'bf_emma'] as const;
+export const KOKORO_VOICES = [
+  'af_heart', 'af_bella', 'af_nicole', 'af_sarah', 'af_aoede', 'af_kore', 'af_sky', 'af_nova',
+  'bf_emma', 'bf_isabella', 'am_adam'
+] as const;
 export type KokoroVoice = typeof KOKORO_VOICES[number];
 export type SpeechEngine = 'kokoro' | 'google';
 
