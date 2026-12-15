@@ -19,6 +19,7 @@ test('Kokoro cache separates engines and voices and recovers after worker failur
   const originalAppend = fs.appendFileSync;
   const originalFetch = global.fetch;
   const originalDir = process.cwd();
+  const originalEntry = process.argv[1];
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mafia-kokoro-test-'));
   let requests = 0;
   let workerCount = 0;
@@ -42,13 +43,14 @@ test('Kokoro cache separates engines and voices and recovers after worker failur
     }
   }
   try {
-    threads.Worker = FakeWorker;
-    global.setInterval = () => ({ unref() {} });
-    fs.appendFileSync = () => {};
+    global.setInterval = (callback, delay, ...args) =>
+      delay === 6 * 60 * 60 * 1000 ? { unref() {} } : originalInterval(callback, delay, ...args);
     const bot = require('../discordBot.ts');
+    threads.Worker = FakeWorker;
     fs.appendFileSync = originalAppend;
     global.setInterval = originalInterval;
     process.chdir(tempDir);
+    process.argv[1] = path.join(tempDir, 'process-manager.js');
     global.fetch = async () => new Response(source.stdout, { status: 200 });
 
     const heart = { speechEngine: 'kokoro', kokoroVoice: 'af_heart' };
@@ -75,6 +77,7 @@ test('Kokoro cache separates engines and voices and recovers after worker failur
     fs.appendFileSync = originalAppend;
     global.fetch = originalFetch;
     process.chdir(originalDir);
+    process.argv[1] = originalEntry;
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

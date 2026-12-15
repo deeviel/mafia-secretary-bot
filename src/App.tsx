@@ -65,6 +65,7 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState<boolean | null>(null);
   const [testLatencyResult, setTestLatencyResult] = useState<number | null>(null);
   const [isTestingLatency, setIsTestingLatency] = useState(false);
+  const [testChannelId, setTestChannelId] = useState('');
 
   // Live Manila clock states
   const [liveManilaTime, setLiveManilaTime] = useState<string>('--:--:--');
@@ -685,7 +686,7 @@ export default function App() {
                         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                         <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                       </span>
-                      BOT ONLINE & BOUND TO VOICE
+                      BOT ONLINE
                     </div>
                     <button
                       onClick={handleDiscordDisconnect}
@@ -696,7 +697,7 @@ export default function App() {
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1.5 lines-relaxed">
-                    The Secretary is listening in real-time. Disconnect this local instance if it conflicts with your production bot at secretary.mafia.anvorte.com.
+                    Discord is connected. Check System Diagnostics for voice connection status. Avoid running two instances with the same bot token.
                   </p>
                 </div>
                 
@@ -704,9 +705,13 @@ export default function App() {
                   <div className="flex flex-col gap-1.5 shrink-0">
                     <span className="text-[9px] font-mono text-slate-500 uppercase">Test Link</span>
                     <select 
+                      aria-label="Quick voice test channel"
+                      value={testChannelId}
                       className="bg-[#07090F] border border-slate-800 text-slate-300 text-xs rounded-xl px-3 py-2 outline-none cursor-pointer focus:border-indigo-500/50 transition-colors w-full md:w-52"
                       onChange={e => {
                         const val = e.target.value;
+                        setTestChannelId(val);
+                        setTestLatencyResult(null);
                         if (val) {
                           const lang = voices.find(v => v.uri === selectedVoice)?.lang || 'en';
                           fetch('/api/discord/test', {
@@ -731,7 +736,7 @@ export default function App() {
                     </select>
                     <button
                       onClick={() => {
-                        const c = displayedChannels[0];
+                        const c = displayedChannels.find(channel => channel.id === testChannelId);
                         if (!c) return;
                         setIsTestingLatency(true);
                         setTestLatencyResult(null);
@@ -741,15 +746,15 @@ export default function App() {
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ channelId: c.id, lang: lang })
                         })
-                        .then(res => res.json())
-                        .then(data => {
-                            if (data.success) {
-                                setTestLatencyResult(data.latency);
-                            }
+                        .then(async res => {
+                            const data = await res.json();
+                            if (!res.ok) throw new Error(data.error || 'Voice test failed.');
+                            setTestLatencyResult(data.latency);
                         })
+                        .catch(err => showToast(`Failed: ${err.message}`, 'error'))
                         .finally(() => setIsTestingLatency(false));
                       }}
-                      disabled={isTestingLatency || displayedChannels.length === 0}
+                      disabled={isTestingLatency || !displayedChannels.some(channel => channel.id === testChannelId)}
                       className="mt-1 w-full text-[10px] font-bold font-mono tracking-widest text-indigo-300 hover:text-white bg-indigo-950/30 hover:bg-indigo-900/50 border border-indigo-900/40 rounded-xl px-3 py-2 transition-all disabled:opacity-50"
                     >
                       {isTestingLatency ? 'MEASURING...' : (testLatencyResult ? `LATENCY: ${testLatencyResult}ms` : 'TEST LATENCY')}

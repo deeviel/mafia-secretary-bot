@@ -87,6 +87,8 @@ The bot counts down from 10 to 1, then says the event name followed by the confi
 
 Discord permits one voice connection per server. Select at most one channel per server for an event; simultaneous requests targeting different channels in the same server can interrupt each other and fail.
 
+The bot being online only confirms its Discord login; check **Voice connections** for the actual voice state. Select a channel in **Quick Voice Test** before testing it. If speech generation fails, check the selected engine and server logs; if the voice connection does not become ready, check the channel's View Channel, Connect, and Speak permissions, outbound network access, and whether another instance is using the same bot token. The test delay includes speech generation and connection setup; it is not a network ping.
+
 Generated speech files unused for 24 hours are cleaned periodically. This controls disk usage, not the live speech queue. Countdown clips that miss their time while waiting for other speech are reported as failed rather than played late; ordinary speech is not cleared. Discord connectivity, other audio, and server load can still affect timing.
 
 ### Kokoro speech
@@ -115,11 +117,12 @@ If you write code directly on the server or use Git:
    cd htdocs/secretary.mafia.anvorte.com/
    ```
 3. Pull/upload your updated code files (e.g. `src/` folder updates, `server.ts` updates).
-4. **Compile the fresh assets & package:**
+4. **Install dependencies and compile the fresh assets & package:**
    ```bash
+   npm install
    npm run build
    ```
-   *(This builds all updated index files and compiles `server.ts` into `dist/server.cjs`)*.
+   Run `npm install` after pulling updates so new dependencies such as Kokoro are available. The build then updates the frontend and compiles `server.ts` into `dist/server.cjs`.
 5. **Restart the server process** to load your changes:
    - **Using PM2:**
      ```bash

@@ -344,6 +344,7 @@ type PlaybackOptions = {
   noDelay?: boolean;
   expiresAt?: number;
   announcement?: AnnouncementContext;
+  onFailure?: (reason: string) => void;
 };
 
 function recordAnnouncement(context: AnnouncementContext | undefined, status: 'started' | 'failed', channelId?: string, channelName?: string, error?: string) {
@@ -352,6 +353,11 @@ function recordAnnouncement(context: AnnouncementContext | undefined, status: 's
     id: crypto.randomUUID(), timestamp: new Date().toISOString(), ...context,
     channelId, channelName, status, error
   }).catch(err => debugLog(`Failed to persist announcement history: ${err}`));
+}
+
+function reportPlaybackFailure(options: PlaybackOptions | undefined, reason: string, channelId?: string, channelName?: string) {
+  recordAnnouncement(options?.announcement, 'failed', channelId, channelName, reason);
+  options?.onFailure?.(reason);
 }
 
 const guildAudioQueues = new Map<string, QueueItem[]>();
@@ -810,11 +816,11 @@ function resolveScheduledChannels(channelIds: string[]): string[] {
 export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: PlaybackOptions): Promise<boolean> {
   channelIds = resolveScheduledChannels(channelIds);
   if (!channelIds.length) {
-    recordAnnouncement(options?.announcement, 'failed', undefined, undefined, 'No voice channel selected and bot is not in a unique Mafia voice channel');
+    reportPlaybackFailure(options, 'No voice channel selected and bot is not in a unique Mafia voice channel');
     return false;
   }
   if (!client) {
-    for (const id of channelIds) recordAnnouncement(options?.announcement, 'failed', id, undefined, 'Discord bot is offline');
+    for (const id of channelIds) reportPlaybackFailure(options, 'Discord bot is offline', id);
     return false;
   }
 
@@ -825,7 +831,7 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
     try {
       const channel = await client.channels.fetch(channelId);
       if (!channel || channel.type !== ChannelType.GuildVoice) {
-        recordAnnouncement(options?.announcement, 'failed', channelId, undefined, 'Voice channel not found or inaccessible');
+        reportPlaybackFailure(options, 'Voice channel not found or inaccessible', channelId);
         continue;
       }
 
@@ -852,7 +858,7 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       if (isReady) connection = getVoiceConnection(guildId);
 
       if (!isReady || !connection) {
-        recordAnnouncement(options?.announcement, 'failed', channelId, channel.name, 'Voice connection did not become ready');
+        reportPlaybackFailure(options, 'Voice connection did not become ready. Check channel permissions, network access, and duplicate bot instances.', channelId, channel.name);
         continue;
       }
 
@@ -882,7 +888,7 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       const onFailure = (error: string) => {
         if (failed) return;
         failed = true;
-        recordAnnouncement(options?.announcement, 'failed', channelId, channel.name, error);
+        reportPlaybackFailure(options, error, channelId, channel.name);
       };
       queue.push({
         createResource,
@@ -916,9 +922,10 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       return queued;
     } catch (error: any) {
       debugLog(`Failed during execution of playLocalFile in channel ${channelId}: ${error.message}`);
-      recordAnnouncement(options?.announcement, 'failed', channelId, undefined, error.message);
+      reportPlaybackFailure(options, 'Voice channel access or playback failed. Check bot permissions and server logs.', channelId);
     }
   }
+  return queued;
 }
 
 export function isDiscordConnected() {
@@ -1141,19 +1148,19 @@ export function getVoiceStatuses(): VoiceStatus[] {
   });
 }
 
-export async function testVoice(channelId: string, lang = 'en') {
+export async function testVoice(channelId: string, lang = 'en', options?: PlaybackOptions) {
   console.log(`Running test voice on channel ${channelId} with lang ${lang}`);
-  return playAudioInVoiceChannels("This is a test message to verify the voice channel connection.", [channelId], lang, true);
+  return playAudioInVoiceChannels("This is a test message to verify the voice channel connection.", [channelId], lang, true, options);
 }
 
 export async function playAudioInVoiceChannels(text: string, channelIds: string[], lang = 'en', disableAutoDetect = false, options?: PlaybackOptions): Promise<boolean> {
   channelIds = resolveScheduledChannels(channelIds);
   if (!channelIds.length) {
-    recordAnnouncement(options?.announcement, 'failed', undefined, undefined, 'No voice channel selected and bot is not in a unique Mafia voice channel');
+    reportPlaybackFailure(options, 'No voice channel selected and bot is not in a unique Mafia voice channel');
     return false;
   }
   if (!client) {
-    for (const id of channelIds) recordAnnouncement(options?.announcement, 'failed', id, undefined, 'Discord bot is offline');
+    for (const id of channelIds) reportPlaybackFailure(options, 'Discord bot is offline', id);
     return false;
   }
 
@@ -1162,7 +1169,7 @@ export async function playAudioInVoiceChannels(text: string, channelIds: string[
     return playLocalFileInChannels(cachedPath, channelIds, options);
   } else {
     debugLog(`Failed to get or cache audio for "${text}"`);
-    for (const id of channelIds) recordAnnouncement(options?.announcement, 'failed', id, undefined, 'Speech audio generation failed');
+    for (const id of channelIds) reportPlaybackFailure(options, 'Speech audio generation failed. Check the voice engine, model download, and server logs.', id);
     return false;
   }
 }

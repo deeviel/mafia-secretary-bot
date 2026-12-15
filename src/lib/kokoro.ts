@@ -88,7 +88,7 @@ function runNext() {
   active = queue.shift();
   try {
     if (!worker) {
-      const requireFromEntry = createRequire(path.resolve(process.argv[1] || 'server.js'));
+      const requireFromEntry = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
       worker = new Worker(workerSource, {
         eval: true,
         workerData: {

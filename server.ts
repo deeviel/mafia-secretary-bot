@@ -301,8 +301,9 @@ async function startServer() {
       }
       
       const startTime = Date.now();
-      const queued = await playAudioInVoiceChannels("Testing network latency now.", [channelId], lang || 'en', true);
-      if (!queued) return res.status(503).json({ error: "Unable to queue voice audio. Check the bot connection and channel." });
+      let failure = "Unable to queue voice audio. Check the bot connection and channel.";
+      const queued = await playAudioInVoiceChannels("Testing network latency now.", [channelId], lang || 'en', true, { onFailure: reason => { failure = reason; } });
+      if (!queued) return res.status(503).json({ error: failure });
       const latency = Date.now() - startTime;
       
       res.json({ success: true, latency });
@@ -347,8 +348,9 @@ async function startServer() {
       const { channelId, lang } = req.body;
       if (!channelId) return res.status(400).json({ error: "Missing channelId" });
       
-      const queued = await testVoice(channelId, lang || 'en');
-      if (!queued) return res.status(503).json({ error: "Unable to queue voice audio. Check the bot connection and channel." });
+      let failure = "Unable to queue voice audio. Check the bot connection and channel.";
+      const queued = await testVoice(channelId, lang || 'en', { onFailure: reason => { failure = reason; } });
+      if (!queued) return res.status(503).json({ error: failure });
       res.json({ success: true, message: "Test voice requested." });
     } catch (err: any) {
       console.error(err);

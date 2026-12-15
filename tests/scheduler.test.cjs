@@ -38,3 +38,11 @@ test('a just-started event does not block another event warning', async () => {
     Date.now = originalNow;
   }
 });
+
+test('voice tests report that the Discord bot is offline', async () => {
+  const bot = require('../discordBot.ts');
+  const failures = [];
+  const queued = await bot.testVoice('channel-id', 'en', { onFailure: reason => failures.push(reason) });
+  assert.equal(queued, false);
+  assert.deepEqual(failures, ['Discord bot is offline']);
+});
