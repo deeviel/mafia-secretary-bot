@@ -11,3 +11,5 @@ coverage/
 .discord-prefs.json.backup
 .diagnostics/
 .kokoro-cache/
+
+sound-cache-*.ogg
