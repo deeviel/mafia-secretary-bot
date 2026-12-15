@@ -126,14 +126,16 @@ export default function App() {
   const [discordToken, setDiscordToken] = useState('');
   const [isDiscordConnected, setIsDiscordConnected] = useState(false);
   const [isDiscordConnecting, setIsDiscordConnecting] = useState(false);
+  const [defaultChannelConfigured, setDefaultChannelConfigured] = useState<boolean | null>(null);
   
   // Discord channels
   const [availableChannels, setAvailableChannels] = useState<{id:string, name:string, guildName:string}[]>([]);
   const [showAllGuilds, setShowAllGuilds] = useState(false);
 
-  const displayedChannels = showAllGuilds 
+  const mafiaChannels = availableChannels.filter(c => c.guildName === 'Mafia');
+  const displayedChannels = showAllGuilds || !mafiaChannels.length
     ? availableChannels 
-    : availableChannels.filter(c => c.guildName === 'Mafia');
+    : mafiaChannels;
   const latestFailure = announcementHistory.find(record => record.status === 'failed');
 
   // Adaptive in-app notification toasts
@@ -156,6 +158,7 @@ export default function App() {
        .then(data => {
           if (!data) return;
           setIsDiscordConnected(data.connected);
+          setDefaultChannelConfigured(data.defaultVoiceChannelConfigured === true);
           if (data.connected) fetchDiscordChannels();
        })
        .catch(err => console.error(err));
@@ -354,10 +357,13 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ events: updatedEvents })
         });
-        if (!response.ok) throw new Error('Schedule could not be saved.');
+        if (!response.ok) {
+          const result = await response.json().catch(() => null);
+          throw new Error(result?.error || 'Schedule could not be saved.');
+        }
       } catch (error) {
         console.error('Schedule update failed:', error);
-        showToast('Schedule could not be saved. Check the connection and try again.', 'error');
+        showToast(error instanceof Error ? error.message : 'Schedule could not be saved. Check the connection and try again.', 'error');
         if (revision === scheduleRevision.current) {
           try {
             const response = await fetch('/api/schedule');
@@ -515,6 +521,12 @@ export default function App() {
   const handleSubmitEvent = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newEventName || !newEventTime) return;
+    if (!newEventChannelIds.length && defaultChannelConfigured !== true) {
+      showToast(defaultChannelConfigured === null
+        ? 'Could not verify the default channel. Select a voice channel or check the connection.'
+        : 'Select a voice channel for this event or configure a default channel.', 'error');
+      return;
+    }
 
     if (editingId) {
         const updated = events.map(ev => 
@@ -1193,8 +1205,8 @@ export default function App() {
               {displayedChannels.length > 0 && (
                 <div className="flex flex-col gap-1.5 mt-2 border-t border-rose-950/10 pt-3">
                   <div className="flex justify-between items-center">
-                    <span className="text-[10px] font-mono uppercase text-slate-500 font-semibold">Restrict to Channels:</span>
-                    {availableChannels.length !== availableChannels.filter(c => c.guildName === 'Mafia').length && (
+                    <span className="text-[10px] font-mono uppercase text-slate-500 font-semibold">Assigned voice channels:</span>
+                    {mafiaChannels.length > 0 && availableChannels.length !== mafiaChannels.length && (
                       <button 
                         type="button" 
                         onClick={() => setShowAllGuilds(!showAllGuilds)}
@@ -1227,9 +1239,14 @@ export default function App() {
                     })}
                   </div>
                   <p className="text-[10px] text-slate-500">
-                    If none are selected, the bot uses its current Mafia voice channel, or the configured default channel.
+                    Select a channel for this event. If none are selected, the configured default channel is required.
                   </p>
                 </div>
+              )}
+              {displayedChannels.length === 0 && (
+                <p className="text-[10px] text-amber-400">
+                  No voice channels available. Connect the bot and check its channel permissions, or configure a default channel.
+                </p>
               )}
             </form>
           </div>

@@ -14,12 +14,13 @@ import * as googleTTS from 'google-tts-api';
 import { ScheduledEvent, DiscordBotSettings, VoiceStatus } from './src/types.js';
 import { createDiscordClient } from './src/lib/discordClient.js';
 import { historyStore } from './src/lib/history.js';
-import { currentMafiaChannel, discardExpiredCountdowns, isExpectedVoiceChannel, transcodeCountdown, transcodeSpeech } from './src/lib/announcements.js';
+import { discardExpiredCountdowns, isExpectedVoiceChannel, transcodeCountdown, transcodeSpeech } from './src/lib/announcements.js';
 import { eventStartText } from './src/lib/eventText.js';
 import { expandSpeechSlang } from './src/lib/speechPronunciation.js';
 import { getEventOccurrences } from './src/lib/schedule.js';
 import { generateKokoro } from './src/lib/kokoro.js';
 import { speechEngineForLanguage } from './src/lib/ttsOptions.js';
+import { splitSpeechSentences, streamSpeechChunks } from './src/lib/speechStreaming.js';
 import type { KokoroVoice, SpeechEngine } from './src/lib/ttsOptions.js';
 import ffmpeg from 'ffmpeg-static';
 import path from 'path';
@@ -345,6 +346,10 @@ type PlaybackOptions = {
   expiresAt?: number;
   announcement?: AnnouncementContext;
   onFailure?: (reason: string) => void;
+  streamLongSpeech?: boolean;
+  speechChunks?: string[];
+  speechLanguage?: string;
+  speechSelection?: Pick<DiscordBotSettings, 'speechEngine' | 'kokoroVoice'>;
 };
 
 function recordAnnouncement(context: AnnouncementContext | undefined, status: 'started' | 'failed', channelId?: string, channelName?: string, error?: string) {
@@ -588,25 +593,39 @@ export function applyPhonetics(text: string, lang: string): string {
     [/\bngl\b/gi, 'not gonna lie'],
     [/\bwdym\b/gi, 'what do you mean'],
     [/\bsmh\b/gi, 'shaking my head'],
-    [/\bwtf\b/gi, 'what the f'],
-    [/\bstfu\b/gi, 'shut the f up'],
+    [/\bwtf\b/gi, 'what the fuck'],
+    [/\bwth\b/gi, 'what the hell'],
+    [/\bstfu\b/gi, 'shut the fuck up'],
+    [/\blmfao+\b/gi, 'laughing my fucking ass off'],
+    [/\blmao+\b/gi, 'laughing my ass off'],
+    [/\blol+\b/gi, 'laughing out loud'],
     [/\bttyl\b/gi, 'talk to you later'],
     [/\birl\b/gi, 'in real life'],
     [/\bpov\b/gi, 'point of view'],
     [/\bdps\b/gi, 'damage per second'],
-    [/\baoe\b/gi, 'area of effect']
+    [/\baoe\b/gi, 'area of effect'],
+    [/\bgl\b/gi, 'good luck'],
+    [/\bhf\b/gi, 'have fun'],
+    [/\bnt\b/gi, 'nice try'],
+    [/\bez\b/gi, 'easy'],
+    [/\bmvp\b/gi, 'most valuable player'],
+    [/\bnpc\b/gi, 'non player character'],
+    [/\bpvp\b/gi, 'player versus player'],
+    [/\bpve\b/gi, 'player versus environment'],
+    [/\bhp\b/gi, 'health points'],
+    [/\brng\b/gi, 'random number generator'],
+    [/\bult\b/gi, 'ultimate']
   ];
 
   for (const [regex, replacement] of acronyms) {
     mapped = mapped.replace(regex, replacement);
   }
 
-  // Laughing phonetics globally
-  mapped = mapped.replace(/\b(ha){2,}h?\b/gi, "HA HA");
-  mapped = mapped.replace(/\b(he){2,}h?\b/gi, "HE HE");
-  mapped = mapped.replace(/\b(ja){2,}j?\b/gi, "HA HA");
-  mapped = mapped.replace(/\blol+\b/gi, "lol");
-  mapped = mapped.replace(/\blmao+\b/gi, "lmao");
+  mapped = mapped.replace(/\b(?:ha(?:[\s-]*ha)+h?|he(?:[\s-]*he)+h?|ja(?:[\s-]*ja)+j?)\b/gi, laugh => {
+    const syllable = /^he/i.test(laugh) ? 'hee' : 'ha';
+    const count = (laugh.match(/ha|he|ja/gi) || []).length;
+    return Array(count).fill(syllable).join('-');
+  });
 
   if (lang.startsWith('tl') || lang.startsWith('fil')) {
     mapped = mapped.replace(/\btangina\b/gi, "tang ina");
@@ -691,7 +710,7 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
 
   const engine: SpeechEngine = speechEngineForLanguage(selection.speechEngine || 'kokoro', resolvedLang);
   const voice: KokoroVoice = selection.kokoroVoice || 'af_heart';
-  const hash = crypto.createHash('md5').update(JSON.stringify([spokenText, resolvedLang, engine, engine === 'kokoro' ? voice : '', countdown ? 'countdown-v2' : 'speech-v1'])).digest('hex');
+  const hash = crypto.createHash('md5').update(JSON.stringify([spokenText, resolvedLang, engine, engine === 'kokoro' ? voice : '', countdown ? 'countdown-v3' : 'speech-v1'])).digest('hex');
   const targetOggPath = path.join(process.cwd(), `sound-cache-${hash}.ogg`);
   const targetMp3Path = path.join(process.cwd(), `sound-cache-${hash}.mp3`);
   const existingRequest = (countdown ? countdownCacheRequests : speechCacheRequests).get(hash);
@@ -804,19 +823,30 @@ const connectionLocks = new Map<string, Promise<void>>();
 
 function resolveScheduledChannels(channelIds: string[]): string[] {
   if (channelIds?.length) return channelIds;
-  const current = currentMafiaChannel(client?.guilds.cache.map(guild => ({
-    name: guild.name,
-    channelId: getVoiceConnection(guild.id)?.state.status === VoiceConnectionStatus.Destroyed
-      ? null : getVoiceConnection(guild.id)?.joinConfig.channelId || null
-  })) || []);
-  if (current) return [current];
   return process.env.DISCORD_VOICE_CHANNEL_ID ? [process.env.DISCORD_VOICE_CHANNEL_ID] : [];
+}
+
+async function prepareVoiceConnection(channel: VoiceChannel) {
+  const guildId = channel.guild.id;
+  const previous = connectionLocks.get(guildId) || Promise.resolve();
+  const attempt = (async () => {
+    await previous;
+    const connection = getOrCreateVoiceConnection(channel);
+    return await ensureVoiceConnectionReady(connection, channel) ? getVoiceConnection(guildId) : undefined;
+  })();
+  const tracked = attempt.then(() => {}, () => {});
+  connectionLocks.set(guildId, tracked);
+  try {
+    return await attempt;
+  } finally {
+    if (connectionLocks.get(guildId) === tracked) connectionLocks.delete(guildId);
+  }
 }
 
 export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: PlaybackOptions): Promise<boolean> {
   channelIds = resolveScheduledChannels(channelIds);
   if (!channelIds.length) {
-    reportPlaybackFailure(options, 'No voice channel selected and bot is not in a unique Mafia voice channel');
+    reportPlaybackFailure(options, 'No voice channel assigned. Select a channel on the event or configure a default.');
     return false;
   }
   if (!client) {
@@ -836,28 +866,9 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       }
 
       const guildId = channel.guild.id;
-      let isReady = false;
-      let connection: any = null;
-      
-      const prevLock = connectionLocks.get(guildId) || Promise.resolve();
-      const nextLock = (async () => {
-        await prevLock;
-        connection = getOrCreateVoiceConnection(channel);
-        isReady = await ensureVoiceConnectionReady(connection, channel);
-      })();
-      const trackedLock = nextLock.catch(() => {});
-      connectionLocks.set(guildId, trackedLock);
-      try {
-        await nextLock;
-      } finally {
-        if (connectionLocks.get(guildId) === trackedLock) {
-          connectionLocks.delete(guildId);
-        }
-      }
+      const connection = await prepareVoiceConnection(channel);
 
-      if (isReady) connection = getVoiceConnection(guildId);
-
-      if (!isReady || !connection) {
+      if (!connection) {
         reportPlaybackFailure(options, 'Voice connection did not become ready. Check channel permissions, network access, and duplicate bot instances.', channelId, channel.name);
         continue;
       }
@@ -867,6 +878,13 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       const createResource = () => {
         if (!isExpectedVoiceChannel(getVoiceConnection(guildId), channelId)) {
           throw new Error('Voice connection changed before playback');
+        }
+        if (options?.speechChunks?.length) {
+          if (!ffmpeg) throw new Error('FFmpeg is required for streaming speech');
+          const lang = options.speechLanguage || 'en';
+          const input = streamSpeechChunks(ffmpeg, filePath, options.speechChunks, part =>
+            getOrCacheSpeechSound(part, lang, true, false, options.speechSelection));
+          return createAudioResource(input, { inputType: StreamType.Raw });
         }
         const ext = path.extname(filePath).toLowerCase();
         const isOgg = ext === '.ogg';
@@ -1018,10 +1036,26 @@ export async function initDiscordBot(
               try {
                 debugLog(`Interactions command (/ss) triggered by ${interaction.user.tag} for: "${textToSpeak}"`);
                 const cleanSpeech = await resolveMentions(textToSpeak, interaction.guild);
-                const queued = await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en');
+                let playbackFailure: string | undefined;
+                let initialReplySent = false;
+                const queued = await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en', false, {
+                  streamLongSpeech: true,
+                  onFailure: reason => {
+                    playbackFailure = reason;
+                    if (initialReplySent) {
+                      void interaction.editReply({ content: `❌ Speech playback failed: ${reason}` })
+                        .catch(err => debugLog(`Failed to report speech playback failure: ${err.message}`));
+                    }
+                  }
+                });
                 await interaction.editReply({
-                  content: queued ? `🗣️ *Queued:* "${cleanWrittenText(textToSpeak)}"` : '❌ Unable to queue voice audio. Check the bot logs and voice connection.'
-                }).catch(() => {});
+                  content: playbackFailure ? `❌ Speech playback failed: ${playbackFailure}`
+                    : queued ? `🗣️ *Queued:* "${cleanWrittenText(textToSpeak)}"` : '❌ Unable to queue voice audio. Check the bot logs and voice connection.'
+                });
+                initialReplySent = true;
+                if (playbackFailure && queued) {
+                  await interaction.editReply({ content: `❌ Speech playback failed: ${playbackFailure}` });
+                }
               } catch (playErr: any) {
                 debugLog(`Failed to speak via interactions: ${playErr.message}`);
                 await interaction.editReply({ content: `❌ Stalled voice stream: ${playErr.message}` }).catch(() => {});
@@ -1057,8 +1091,23 @@ export async function initDiscordBot(
               debugLog(`Plain-text text transmission triggered by ${message.author.tag} in channel #${chName}: "${textToSpeak}"`);
               
               const cleanSpeech = await resolveMentions(textToSpeak, message.guild);
-              const queued = await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en');
-              message.react(queued ? '🗣️' : '❌').catch(err => debugLog(`Failed to react to speech request: ${err.message}`));
+              let playbackFailed = false;
+              let reactionSent = false;
+              const queued = await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en', false, {
+                streamLongSpeech: true,
+                onFailure: () => {
+                  playbackFailed = true;
+                  if (reactionSent) {
+                    void message.react('❌').catch(err => debugLog(`Failed to report speech playback failure: ${err.message}`));
+                  }
+                }
+              });
+              await message.react(queued && !playbackFailed ? '🗣️' : '❌')
+                .catch(err => debugLog(`Failed to react to speech request: ${err.message}`));
+              reactionSent = true;
+              if (queued && playbackFailed) {
+                await message.react('❌').catch(err => debugLog(`Failed to report speech playback failure: ${err.message}`));
+              }
             } else {
               message.react('❌').catch(() => {});
             }
@@ -1155,7 +1204,7 @@ export async function testVoice(channelId: string, lang = 'en', options?: Playba
 export async function playAudioInVoiceChannels(text: string, channelIds: string[], lang = 'en', disableAutoDetect = false, options?: PlaybackOptions): Promise<boolean> {
   channelIds = resolveScheduledChannels(channelIds);
   if (!channelIds.length) {
-    reportPlaybackFailure(options, 'No voice channel selected and bot is not in a unique Mafia voice channel');
+    reportPlaybackFailure(options, 'No voice channel assigned. Select a channel on the event or configure a default.');
     return false;
   }
   if (!client) {
@@ -1163,9 +1212,16 @@ export async function playAudioInVoiceChannels(text: string, channelIds: string[
     return false;
   }
 
-  const cachedPath = await getOrCacheSpeechSound(text, lang, disableAutoDetect);
+  const resolvedLang = disableAutoDetect ? lang : detectSentenceLanguage(text, lang);
+  const selection = { speechEngine: speechSettings.speechEngine, kokoroVoice: speechSettings.kokoroVoice };
+  const canStream = options?.streamLongSpeech && speechEngineForLanguage(selection.speechEngine || 'kokoro', resolvedLang) === 'kokoro';
+  const chunks = canStream ? splitSpeechSentences(applyPhonetics(text, resolvedLang)) : [];
+  const stream = chunks.length > 1 && (chunks.length >= 3 || text.length >= 80);
+  const cachedPath = await getOrCacheSpeechSound(stream ? chunks[0] : text, stream ? resolvedLang : lang, stream || disableAutoDetect, false, selection);
   if (cachedPath) {
-    return playLocalFileInChannels(cachedPath, channelIds, options);
+    return playLocalFileInChannels(cachedPath, channelIds, stream ? {
+      ...options, speechChunks: chunks.slice(1), speechLanguage: resolvedLang, speechSelection: selection
+    } : options);
   } else {
     debugLog(`Failed to get or cache audio for "${text}"`);
     for (const id of channelIds) reportPlaybackFailure(options, 'Speech audio generation failed. Check the voice engine, model download, and server logs.', id);
@@ -1235,6 +1291,7 @@ export function startScheduleLoop(
   if (scheduleInterval) return;
   
   let lastAutoJoinTime = 0;
+  let autoJoinInProgress = false;
   const spokenMilestones = new Map<string, Set<string>>();
   let offsetTimeZone = '';
   let offsetSecond = NaN;
@@ -1251,28 +1308,17 @@ export function startScheduleLoop(
       offsetSecond = second;
     }
     const occurrences = getEventOccurrences(events, now, cachedOffsetMs);
-    const nextOccurrence = occurrences.filter(item => item.time >= now)
-      .sort((a, b) => a.time - b.time)[0]
-      || occurrences.filter(item => item.time < now).sort((a, b) => b.time - a.time)[0];
-    const nextEvent = nextOccurrence?.event;
-    const minsLeft = nextOccurrence ? Math.ceil((nextOccurrence.time - now) / 60000) : Infinity;
+    const preparationMinutes = Math.max(60, ...globalSettings.warnings.map(warning => warning + 5));
 
     // Check and run auto-join every 10 seconds
     if (now - lastAutoJoinTime >= 10000) {
       lastAutoJoinTime = now;
       let shouldBeConnected = false;
-      let targetConnectionChannels: string[] = [];
-
-      if (nextEvent) {
-          // Stay continuously connected from 60 mins before the event starts until 5 mins after
-          if (minsLeft <= 60 && minsLeft >= -5) {
-             shouldBeConnected = true;
-          }
-          
-          if (shouldBeConnected) {
-                 targetConnectionChannels = resolveScheduledChannels(nextEvent.channelIds || []);
-          }
-      }
+      const targetConnectionChannels = [...occurrences]
+        .filter(item => item.time - now <= preparationMinutes * 60000 && item.time - now >= -5 * 60000)
+        .sort((a, b) => a.time - b.time)
+        .flatMap(item => resolveScheduledChannels(item.event.channelIds || []));
+      if (targetConnectionChannels.length) shouldBeConnected = true;
 
       // Check active voice queues
       let hasActiveQueues = false;
@@ -1286,14 +1332,37 @@ export function startScheduleLoop(
           shouldBeConnected = true;
       }
 
-      if (shouldBeConnected && targetConnectionChannels.length > 0) {
-          targetConnectionChannels.forEach(channelId => {
-             client?.channels.fetch(channelId).then(channel => {
-                 if (channel?.type === ChannelType.GuildVoice && !guildIsPlaying.get(channel.guild.id)) {
-                   getOrCreateVoiceConnection(channel);
-                 }
-             }).catch(()=>{});
-          });
+      if (shouldBeConnected && targetConnectionChannels.length > 0 && client && !autoJoinInProgress) {
+          autoJoinInProgress = true;
+          const currentClient = client;
+          void (async () => {
+            const channels = await Promise.all([...new Set(targetConnectionChannels)].map(async channelId => {
+              try {
+                const channel = await currentClient.channels.fetch(channelId);
+                if (!channel || channel.type !== ChannelType.GuildVoice) {
+                  debugLog(`Scheduled voice channel ${channelId} was not found or is inaccessible.`);
+                  return null;
+                }
+                return channel;
+              } catch (error) {
+                debugLog(`Failed to fetch scheduled voice channel ${channelId}: ${error}`);
+                return null;
+              }
+            }));
+            const guilds = new Set<string>();
+            await Promise.all(channels.map(async channel => {
+              if (!channel || guilds.has(channel.guild.id)) return;
+              guilds.add(channel.guild.id);
+              if (client !== currentClient || guildIsPlaying.get(channel.guild.id) || connectionLocks.has(channel.guild.id)) return;
+              try {
+                if (!await prepareVoiceConnection(channel)) {
+                  debugLog(`Scheduled voice channel ${channel.id} did not become ready.`);
+                }
+              } catch (error) {
+                debugLog(`Failed to prepare scheduled voice channel ${channel.id}: ${error}`);
+              }
+            }));
+          })().finally(() => { autoJoinInProgress = false; });
       } else if (!shouldBeConnected && activeGuildIds.size > 0) {
           // Disconnect all if no active triggers
           for (const guildId of activeGuildIds) {
@@ -1334,7 +1403,7 @@ export function startScheduleLoop(
       const milestones = spokenMilestones.get(occurrenceId)!;
       const startText = eventStartText(nextEvent.name, globalSettings.voiceStartText ?? 'Clear comms and chat and get that win.');
 
-      if (client && msLeft > 0 && msLeft < 65 * 60 * 1000) {
+      if (client && msLeft > 0 && msLeft <= preparationMinutes * 60 * 1000) {
         const cacheKey = `precached-${globalSettings.voiceLang}-${globalSettings.speechEngine}-${globalSettings.kokoroVoice}-${startText}-${globalSettings.warnings.join(',')}`;
         if (!milestones.has(cacheKey)) {
           milestones.add(cacheKey);

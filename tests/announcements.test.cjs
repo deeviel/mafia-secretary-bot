@@ -2,21 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const ffmpeg = require('ffmpeg-static');
-const { currentMafiaChannel, discardExpiredCountdowns, isExpectedVoiceChannel, transcodeCountdown } = require('../src/lib/announcements.ts');
+const { discardExpiredCountdowns, isExpectedVoiceChannel, transcodeCountdown } = require('../src/lib/announcements.ts');
 const { eventStartText } = require('../src/lib/eventText.ts');
 const { expandSpeechSlang } = require('../src/lib/speechPronunciation.ts');
-
-test('only uses a unique connected Mafia channel', () => {
-  assert.equal(currentMafiaChannel([
-    { name: 'Other', channelId: 'other' },
-    { name: 'Mafia', channelId: 'mafia' }
-  ]), 'mafia');
-  assert.equal(currentMafiaChannel([{ name: 'Mafia', channelId: null }]), undefined);
-  assert.equal(currentMafiaChannel([
-    { name: 'Mafia', channelId: 'one' },
-    { name: 'Mafia', channelId: 'two' }
-  ]), undefined);
-});
 
 test('expired countdowns fail instead of playing late; other speech remains queued', () => {
   const errors = [];
@@ -67,4 +55,23 @@ test('countdown conversion removes leading silence and fits within one second', 
   const firstAudibleSample = Array.from({ length: Math.min(4800, pcm.stdout.length / 2) }, (_, i) =>
     Math.abs(pcm.stdout.readInt16LE(i * 2))).findIndex(sample => sample > 200);
   assert.ok(firstAudibleSample >= 0 && firstAudibleSample < 2400, 'leading silence must be under 50ms');
+});
+
+test('countdown conversion preserves natural speed and internal pauses when speech fits', async () => {
+  const source = spawnSync(ffmpeg, [
+    '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i',
+    'sine=frequency=440:duration=0.8', '-af', 'volume=0:enable=between(t\\,0.3\\,0.45)',
+    '-f', 'wav', 'pipe:1'
+  ]);
+  assert.equal(source.status, 0, source.stderr.toString());
+  const ogg = await transcodeCountdown(ffmpeg, source.stdout, true);
+  const pcm = spawnSync(ffmpeg, [
+    '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ar', '48000', '-ac', '1', 'pipe:1'
+  ], { input: ogg });
+  assert.equal(pcm.status, 0, pcm.stderr.toString());
+  const duration = pcm.stdout.length / 2 / 48000;
+  assert.ok(duration > 0.75 && duration < 0.85, `natural speed duration: ${duration}`);
+  const middle = pcm.stdout.subarray(0.34 * 48000 * 2, 0.40 * 48000 * 2);
+  const peak = Array.from({ length: middle.length / 2 }, (_, i) => Math.abs(middle.readInt16LE(i * 2)));
+  assert.ok(Math.max(...peak) < 200, 'the internal pause must not be removed');
 });

@@ -163,6 +163,18 @@ async function startServer() {
     if (!isValidSchedule(events)) {
       return res.status(400).json({ error: "Schedule must contain valid, uniquely identified events." });
     }
+    if (!process.env.DISCORD_VOICE_CHANNEL_ID) {
+      const missingChannel = events.find(event => {
+        if (!event.enabled || event.channelIds?.length) return false;
+        const previous = globalSchedule.events.find(item => item.id === event.id);
+        return !previous || !previous.enabled || previous.name !== event.name || previous.time !== event.time
+          || JSON.stringify(previous.days || []) !== JSON.stringify(event.days || [])
+          || !!previous.channelIds?.length;
+      });
+      if (missingChannel) {
+        return res.status(400).json({ error: `Assign a voice channel to "${missingChannel.name}" or configure a default channel.` });
+      }
+    }
     const previousEvents = globalSchedule.events;
     globalSchedule.events = events;
     if (!savePrefs()) {
@@ -237,7 +249,7 @@ async function startServer() {
 
   // API to query connection status
   app.get("/api/discord/status", (req, res) => {
-    res.json({ connected: isDiscordConnected() });
+    res.json({ connected: isDiscordConnected(), defaultVoiceChannelConfigured: !!process.env.DISCORD_VOICE_CHANNEL_ID });
   });
 
   app.get("/api/discord/voice-status", (req, res) => {
