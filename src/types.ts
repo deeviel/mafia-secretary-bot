@@ -13,10 +13,6 @@ export interface DiscordBotSettings {
   timezone?: string;
   voiceLang?: string;
   voiceStartText?: string;
-  warningAudioOffsetSec?: number;
-  warningAudioFileName?: string;
-  warningAudioVolume?: number;
-  enableWarningAudio?: boolean;
 }
 
 export interface AnnouncementRecord {

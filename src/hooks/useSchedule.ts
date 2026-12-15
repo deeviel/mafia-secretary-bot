@@ -157,10 +157,7 @@ export function useSchedule(
     }
 
     if (voiceCountdown) {
-      if (secsLeft === 12 && lastSpokenRef.current !== 12) {
-        lastSpokenRef.current = 12;
-        speech.speak(`${nextEvent.name} is starting in...`, 1.0, true);
-      } else if (secsLeft <= 10 && secsLeft > 0 && lastSpokenRef.current !== secsLeft) {
+      if (secsLeft <= 10 && secsLeft > 0 && lastSpokenRef.current !== secsLeft) {
         lastSpokenRef.current = secsLeft;
         speech.speak(secsLeft.toString(), 1.0, true);
       }

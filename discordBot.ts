@@ -14,10 +14,13 @@ import * as googleTTS from 'google-tts-api';
 import { ScheduledEvent, DiscordBotSettings, VoiceStatus } from './src/types.js';
 import { createDiscordClient } from './src/lib/discordClient.js';
 import { historyStore } from './src/lib/history.js';
+import { currentMafiaChannel, discardExpiredCountdowns, isExpectedVoiceChannel, transcodeCountdown, transcodeSpeech } from './src/lib/announcements.js';
+import { eventStartText } from './src/lib/eventText.js';
+import { expandSpeechSlang } from './src/lib/speechPronunciation.js';
+import { getEventOccurrences } from './src/lib/schedule.js';
 import ffmpeg from 'ffmpeg-static';
 import path from 'path';
 import fs from 'fs';
-import { spawn, spawnSync } from 'child_process';
 import numberToWords from 'number-to-words';
 import dns from 'dns';
 import crypto from 'crypto';
@@ -326,17 +329,17 @@ const lastSpokenValues = new Map<string, number>();
 
 type QueueItem = {
   createResource: () => any;
-  onStart?: (player: any) => void;
   onPlaying?: () => void;
   onFailure?: (error: string) => void;
   noDelay?: boolean;
+  expiresAt?: number;
 };
 
 type AnnouncementContext = { eventName: string; stage: string; scheduledFor: string };
 type PlaybackOptions = {
   volume?: number;
-  maxDurationSec?: number;
   noDelay?: boolean;
+  expiresAt?: number;
   announcement?: AnnouncementContext;
 };
 
@@ -353,6 +356,7 @@ const guildIsPlaying = new Map<string, boolean>();
 
 export function playNext(guildId: string, player: any) {
   const queue = guildAudioQueues.get(guildId) || [];
+  discardExpiredCountdowns(queue, Date.now());
   if (queue.length === 0) {
     debugLog(`Queue empty for guild ${guildId}, keeping bot in voice channel for now...`);
     guildIsPlaying.set(guildId, false);
@@ -368,9 +372,6 @@ export function playNext(guildId: string, player: any) {
   try {
     const resource = nextItem!.createResource();
     player.play(resource);
-    if (nextItem!.onStart) {
-      nextItem!.onStart(player);
-    }
   } catch (err) {
     debugLog(`Failed to create/play resource for guild ${guildId}: ${err}`);
     nextItem?.onFailure?.(String(err));
@@ -436,7 +437,9 @@ const STRONG_TAGALOG_WORDS = new Set([
   'hindi', 'hinde', 'wala', 'meron', 'mayroon', 'huwag', 'wag', 'ayaw', 'gusto', 'nais', 'ibig', 'pwede', 'puwede', 'maaari', 'dapat', 'kailangan',
   'naman', 'nga', 'sana', 'yata', 'tuloy', 'muna', 'pala', 'kasi', 'dahil', 'kaya', 'bago', 'habang', 'upang', 'ngunit', 'subalit', 'pero', 'kahit',
   'salamat', 'kamusta', 'kumusta', 'magandang', 'umaga', 'tanghali', 'hapon', 'gabi', 'araw', 'oras',
-  'kuya', 'ate', 'lods', 'boss', 'pre', 'tol', 'paps', 'gago', 'tangina', 'tanginamo', 'kupal', 'bobo', 'pucha', 'ulol',
+  'kuya', 'ate', 'lods', 'pre', 'tol', 'paps', 'gago', 'tangina', 'tanginamo', 'kupal', 'bobo', 'pucha', 'ulol',
+  'hndi', 'ndi', 'diko', 'dimo', 'diba', 'dba', 'nasan', 'asan', 'musta', 'kelan', 'sakin', 'sayo', 'pwedeng', 'lng',
+  'astig', 'lodi', 'werpa', 'petmalu', 'gigil', 'kilig', 'chika', 'charot', 'jowa', 'barkada', 'kasama',
   'tara', 'gising', 'tulog', 'kain', 'inom', 'alis', 'pasok', 'punta', 'pumunta', 'papasok', 'balik', 'bumalik',
   'gawa', 'gumawa', 'bili', 'bumili', 'bayad', 'magbayad', 'hintay', 'maghintay', 'usap', 'magusap', 'sabi', 'sinabi',
   'tanong', 'sagot', 'alam', 'intindi', 'nood', 'manood', 'basa', 'magbasa', 'sulat', 'magsulat', 'laro', 'maglaro',
@@ -467,7 +470,7 @@ const STRONG_ENGLISH_WORDS = new Set([
 const STANDARD_ENGLISH_WORDS = new Set([
   'a', 'an', 'and', 'but', 'if', 'or', 'as', 'until', 'while', 'of', 'in', 'on', 'at', 'by', 'for', 'to', 'up', 'down', 'out', 'off',
   'i', 'me', 'my', 'mine', 'all', 'any', 'both', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so', 'than', 'too',
-  'hi', 'hey', 'team', 'session', 'end', 'time', 'schedule', 'ready', 'now', 'later', 'here', 'there',
+  'hi', 'hey', 'team', 'boss', 'session', 'end', 'time', 'schedule', 'ready', 'now', 'later', 'here', 'there',
   'join', 'leave', 'test', 'listen', 'speak', 'message', 'chat', 'clear', 'get', 'win', 'game', 'play', 'work', 'working',
   'see', 'look', 'come', 'go', 'take', 'give', 'make', 'use', 'find', 'tell', 'ask', 'seem', 'feel', 'try', 'call', 'help', 'talk', 'turn', 'show', 'hear', 'let', 'put', 'say', 'said',
   'fine', 'bad', 'fast', 'slow', 'sure', 'ok', 'okay', 'yes', 'bro', 'dude', 'guys', 'man', 'people', 'day', 'thing', 'things', 'way', 'well', 'back', 'even', 'just', 'right', 'first', 'last', 'new', 'old', 'big', 'small', 'long', 'little',
@@ -533,14 +536,19 @@ export function applyPhonetics(text: string, lang: string): string {
     }
   });
 
+  mapped = expandSpeechSlang(mapped, lang);
+
   // Common gaming & internet acronyms expansion for natural voice
   const acronyms: [RegExp, string][] = [
+    [/\bgg ez\b/gi, 'good game easy'],
     [/\bgg\b/gi, 'good game'],
     [/\bggs\b/gi, 'good games'],
     [/\bggwp\b/gi, 'good game well played'],
     [/\bglhf\b/gi, 'good luck have fun'],
     [/\bwp\b/gi, 'well played'],
     [/\bbrb\b/gi, 'be right back'],
+    [/\bomw\b/gi, 'on my way'],
+    [/\bgtg\b/gi, 'got to go'],
     [/\bafk\b/gi, 'away from keyboard'],
     [/\bomg\b/gi, 'oh my god'],
     [/\bidk\b/gi, "I don't know"],
@@ -558,8 +566,8 @@ export function applyPhonetics(text: string, lang: string): string {
     [/\bnvm\b/gi, 'nevermind'],
     [/\bfyi\b/gi, 'for your information'],
     [/\basap\b/gi, 'as soon as possible'],
-    [/\bw\/\b/gi, 'with'],
-    [/\bw\/o\b/gi, 'without'],
+    [/\bw\/o(?=\s|$)/gi, 'without'],
+    [/\bw\/(?=\s|$)/gi, 'with'],
     [/\bvc\b/gi, 'voice chat'],
     [/\bmsg\b/gi, 'message'],
     [/\bdms?\b/gi, 'direct message'],
@@ -605,33 +613,6 @@ export function applyPhonetics(text: string, lang: string): string {
   return mapped;
 }
 
-export function transcodeMp3BufferToOpusOgg(mp3Buf: Buffer, oggPath: string): boolean {
-  if (!ffmpeg) return false;
-  const tempMp3 = oggPath + `.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp.mp3`;
-  try {
-    fs.writeFileSync(tempMp3, mp3Buf);
-    const proc = spawnSync(ffmpeg, [
-      '-y',
-      '-i', tempMp3,
-      '-af', 'adelay=500|500,apad=pad_dur=0.6',
-      '-c:a', 'libopus',
-      '-b:a', '64k',
-      '-ar', '48000',
-      '-ac', '2',
-      oggPath
-    ]);
-    if (proc.status === 0 && fs.existsSync(oggPath)) {
-      const stats = fs.statSync(oggPath);
-      if (stats.size > 100) return true;
-    }
-  } catch (e: any) {
-    debugLog(`Transcode to Opus OGG note: ${e.message}`);
-  } finally {
-    try { if (fs.existsSync(tempMp3)) fs.unlinkSync(tempMp3); } catch (e) {}
-  }
-  return false;
-}
-
 export function getOrCreateGuildPlayer(guildId: string, connection: any) {
   let player = guildPlayers.get(guildId);
   if (!player) {
@@ -670,91 +651,10 @@ export function getOrCreateGuildPlayer(guildId: string, connection: any) {
   return player;
 }
 
-const GODFATHER_CACHE_PATH = path.join(process.cwd(), 'godfather-theme-15s.mp3');
-const GODFATHER_OGG_PATH = path.join(process.cwd(), 'godfather-theme-15s.ogg');
+const countdownCacheRequests = new Map<string, Promise<string | null>>();
+const speechCacheRequests = new Map<string, Promise<string | null>>();
 
-export async function ensureGodfatherThemeCached(): Promise<string> {
-  if (fs.existsSync(GODFATHER_OGG_PATH) && fs.statSync(GODFATHER_OGG_PATH).size > 1000) {
-    return GODFATHER_OGG_PATH;
-  }
-  if (fs.existsSync(GODFATHER_CACHE_PATH)) {
-    const stats = fs.statSync(GODFATHER_CACHE_PATH);
-    if (stats.size > 1000) {
-      try {
-        const buf = fs.readFileSync(GODFATHER_CACHE_PATH);
-        if (transcodeMp3BufferToOpusOgg(buf, GODFATHER_OGG_PATH)) {
-          return GODFATHER_OGG_PATH;
-        }
-      } catch (e) {}
-      return GODFATHER_CACHE_PATH;
-    }
-  }
-
-  debugLog(`Godfather theme not found at: ${GODFATHER_CACHE_PATH}`);
-  throw new Error('Godfather theme 15s audio is missing from the directory.');
-}
-
-const cacheList = [
-  { key: '10', text: '10' },
-  { key: '9', text: '9' },
-  { key: '8', text: '8' },
-  { key: '7', text: '7' },
-  { key: '6', text: '6' },
-  { key: '5', text: '5' },
-  { key: '4', text: '4' },
-  { key: '3', text: '3' },
-  { key: '2', text: '2' },
-  { key: '1', text: '1' },
-  { key: 'clear-comms', text: 'Clear comms and chat and get that win.' }
-];
-
-const cachedSpeechPaths = new Map<string, string>();
-
-export async function preCacheSpeechSounds(): Promise<void> {
-  debugLog("Pre-caching standard alert sounds...");
-  for (const item of cacheList) {
-    const targetOggPath = path.join(process.cwd(), `sound-cache-${item.key}.ogg`);
-    const targetMp3Path = path.join(process.cwd(), `sound-cache-${item.key}.mp3`);
-    
-    if (fs.existsSync(targetOggPath) && fs.statSync(targetOggPath).size > 100) {
-      cachedSpeechPaths.set(item.key, targetOggPath);
-      continue;
-    }
-    if (fs.existsSync(targetMp3Path) && fs.statSync(targetMp3Path).size > 100) {
-      cachedSpeechPaths.set(item.key, targetMp3Path);
-      continue;
-    }
-    
-    try {
-      const url = getAudioUrl(item.text);
-      const res = await fetch(url);
-      if (res.ok) {
-        const arrayBuf = Buffer.from(await res.arrayBuffer());
-        const opusSuccess = transcodeMp3BufferToOpusOgg(arrayBuf, targetOggPath);
-        if (opusSuccess) {
-          cachedSpeechPaths.set(item.key, targetOggPath);
-          debugLog(`Pre-cached native Opus speech voice: "${item.text}" to ${targetOggPath}`);
-        } else {
-          fs.writeFileSync(targetMp3Path, arrayBuf);
-          cachedSpeechPaths.set(item.key, targetMp3Path);
-          debugLog(`Pre-cached MP3 speech voice: "${item.text}" to ${targetMp3Path}`);
-        }
-      } else {
-        debugLog(`Failed to pre-cache "${item.text}" with code ${res.status}`);
-      }
-    } catch (e: any) {
-      debugLog(`Error pre-caching speech "${item.text}": ${e.message}`);
-    }
-  }
-
-  try {
-    await ensureGodfatherThemeCached();
-  } catch (e: any) {
-    debugLog(`Godfather caching warning: ${e.message}`);
-  }
-}
-
-export async function getOrCacheSpeechSound(text: string, lang: string, disableAutoDetect = false): Promise<string | null> {
+export async function getOrCacheSpeechSound(text: string, lang: string, disableAutoDetect = false, countdown = false): Promise<string | null> {
   if (!text || !text.trim()) return null;
 
   let resolvedLang = lang ? lang.toLowerCase().replace('_', '-') : 'en';
@@ -775,80 +675,133 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
   const spokenText = applyPhonetics(text, resolvedLang);
   if (!spokenText || !spokenText.trim()) return null;
 
-  const hash = crypto.createHash('md5').update(spokenText + resolvedLang).digest('hex');
+  const hash = crypto.createHash('md5').update(spokenText + resolvedLang + (countdown ? '-countdown-v1' : '')).digest('hex');
   const targetOggPath = path.join(process.cwd(), `sound-cache-${hash}.ogg`);
   const targetMp3Path = path.join(process.cwd(), `sound-cache-${hash}.mp3`);
-  
+  const existingRequest = (countdown ? countdownCacheRequests : speechCacheRequests).get(hash);
+  if (existingRequest) return existingRequest;
+
   if (fs.existsSync(targetOggPath) && fs.statSync(targetOggPath).size > 100) {
+    const now = new Date();
+    fs.utimesSync(targetOggPath, now, now);
     return targetOggPath;
   }
-  if (fs.existsSync(targetMp3Path) && fs.statSync(targetMp3Path).size > 100) {
+  if (!countdown && fs.existsSync(targetMp3Path) && fs.statSync(targetMp3Path).size > 100) {
+    const now = new Date();
+    fs.utimesSync(targetMp3Path, now, now);
     return targetMp3Path;
   }
-  
+
+  if (countdown) {
+    const pending = countdownCacheRequests.get(hash);
+    if (pending) return pending;
+    const request = (async () => {
+      try {
+        if (!ffmpeg) throw new Error('FFmpeg is required for countdown audio');
+        const url = googleTTS.getAudioUrl(spokenText, { lang: resolvedLang, slow: false, host: 'https://translate.google.com' });
+        const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        if (!response.ok) throw new Error(`Google TTS returned status ${response.status}`);
+        const opus = await transcodeCountdown(ffmpeg, Buffer.from(await response.arrayBuffer()));
+        await fs.promises.writeFile(targetOggPath, opus);
+        return targetOggPath;
+      } catch (error) {
+        debugLog(`Countdown audio generation failed for "${text}": ${error}`);
+        return null;
+      }
+    })();
+    countdownCacheRequests.set(hash, request);
+    try {
+      return await request;
+    } finally {
+      countdownCacheRequests.delete(hash);
+    }
+  }
+
+  const pending = speechCacheRequests.get(hash);
+  if (pending) return pending;
+  const request = (async () => {
+    try {
+      let arrayBuf: Buffer;
+
+      if (spokenText.length <= 190) {
+        const url = googleTTS.getAudioUrl(spokenText, {
+          lang: resolvedLang,
+          slow: false,
+          host: 'https://translate.google.com',
+        });
+        const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) throw new Error(`Google TTS returned status ${res.status}`);
+        arrayBuf = Buffer.from(await res.arrayBuffer());
+      } else {
+        // Safely chunk multi-sentence and long messages beyond Google TTS's 200-char limit
+        const urls = googleTTS.getAllAudioUrls(spokenText, {
+          lang: resolvedLang,
+          slow: false,
+          host: 'https://translate.google.com',
+          splitPunct: '.,!?:;\n '
+        });
+        const buffers = await Promise.all(
+          urls.map(async item => {
+            const res = await fetch(item.url, { signal: AbortSignal.timeout(10000) });
+            if (!res.ok) throw new Error(`Google TTS chunk returned status ${res.status}`);
+            return Buffer.from(await res.arrayBuffer());
+          })
+        );
+        arrayBuf = Buffer.concat(buffers);
+      }
+
+      if (ffmpeg) {
+        try {
+          const opus = await transcodeSpeech(ffmpeg, arrayBuf);
+          await fs.promises.writeFile(targetOggPath, opus);
+          return targetOggPath;
+        } catch (error) {
+          debugLog(`Transcode to Opus OGG failed: ${error}`);
+        }
+      }
+
+      await fs.promises.writeFile(targetMp3Path, arrayBuf);
+      return targetMp3Path;
+    } catch (err: any) {
+      debugLog(`Dynamic audio generation failed for "${text}": ${err.message}`);
+      return null;
+    }
+  })();
+  speechCacheRequests.set(hash, request);
   try {
-    let arrayBuf: Buffer;
-
-    if (spokenText.length <= 190) {
-      const url = googleTTS.getAudioUrl(spokenText, {
-        lang: resolvedLang,
-        slow: false,
-        host: 'https://translate.google.com',
-      });
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Google TTS returned status ${res.status}`);
-      arrayBuf = Buffer.from(await res.arrayBuffer());
-    } else {
-      // Safely chunk multi-sentence and long messages beyond Google TTS's 200-char limit
-      const urls = googleTTS.getAllAudioUrls(spokenText, {
-        lang: resolvedLang,
-        slow: false,
-        host: 'https://translate.google.com',
-        splitPunct: '.,!?:;\n '
-      });
-      const buffers = await Promise.all(
-        urls.map(async item => {
-          const res = await fetch(item.url);
-          if (!res.ok) throw new Error(`Google TTS chunk returned status ${res.status}`);
-          return Buffer.from(await res.arrayBuffer());
-        })
-      );
-      arrayBuf = Buffer.concat(buffers);
-    }
-
-    // High performance optimization: Transcode to native Opus OGG to eliminate real-time CPU spikes
-    const opusSuccess = transcodeMp3BufferToOpusOgg(arrayBuf, targetOggPath);
-    if (opusSuccess) {
-      return targetOggPath;
-    }
-
-    // Fallback: Save MP3
-    fs.writeFileSync(targetMp3Path, arrayBuf);
-    return targetMp3Path;
-  } catch (err: any) {
-    debugLog(`Dynamic audio generation failed for "${text}": ${err.message}`);
+    return await request;
+  } finally {
+    speechCacheRequests.delete(hash);
   }
-  return null;
 }
 
 const connectionLocks = new Map<string, Promise<void>>();
 
-export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: PlaybackOptions) {
-  if (!channelIds || channelIds.length === 0) {
-    const fallbackId = process.env.DISCORD_VOICE_CHANNEL_ID;
-    if (fallbackId) channelIds = [fallbackId];
-    else {
-      recordAnnouncement(options?.announcement, 'failed', undefined, undefined, 'No voice channel configured');
-      return;
-    }
+function resolveScheduledChannels(channelIds: string[]): string[] {
+  if (channelIds?.length) return channelIds;
+  const current = currentMafiaChannel(client?.guilds.cache.map(guild => ({
+    name: guild.name,
+    channelId: getVoiceConnection(guild.id)?.state.status === VoiceConnectionStatus.Destroyed
+      ? null : getVoiceConnection(guild.id)?.joinConfig.channelId || null
+  })) || []);
+  if (current) return [current];
+  return process.env.DISCORD_VOICE_CHANNEL_ID ? [process.env.DISCORD_VOICE_CHANNEL_ID] : [];
+}
+
+export async function playLocalFileInChannels(filePath: string, channelIds: string[], options?: PlaybackOptions): Promise<boolean> {
+  channelIds = resolveScheduledChannels(channelIds);
+  if (!channelIds.length) {
+    recordAnnouncement(options?.announcement, 'failed', undefined, undefined, 'No voice channel selected and bot is not in a unique Mafia voice channel');
+    return false;
   }
   if (!client) {
     for (const id of channelIds) recordAnnouncement(options?.announcement, 'failed', id, undefined, 'Discord bot is offline');
-    return;
+    return false;
   }
 
   debugLog(`Requested local file playback: "${filePath}" into channels: ${channelIds.join(', ')}`);
 
+  let queued = false;
   for (const channelId of channelIds) {
     try {
       const channel = await client.channels.fetch(channelId);
@@ -887,6 +840,9 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       const player = getOrCreateGuildPlayer(guildId, connection);
       
       const createResource = () => {
+        if (!isExpectedVoiceChannel(getVoiceConnection(guildId), channelId)) {
+          throw new Error('Voice connection changed before playback');
+        }
         const ext = path.extname(filePath).toLowerCase();
         const isOgg = ext === '.ogg';
         const volume = typeof options?.volume === 'number' && Number.isFinite(options.volume)
@@ -911,26 +867,23 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
       };
       queue.push({
         createResource,
-        onStart: (p) => {
-          if (options?.maxDurationSec) {
-            const currentItem = p.__currentItem;
-            setTimeout(() => {
-              if (p.__currentItem === currentItem && p.state.status === AudioPlayerStatus.Playing) {
-                p.stop();
-              }
-            }, options.maxDurationSec * 1000);
-          }
-        },
         onPlaying: () => {
+          if (options?.expiresAt !== undefined && Date.now() >= options.expiresAt) {
+            onFailure('Countdown missed its scheduled time before playback started');
+            player.stop(true);
+            return;
+          }
           const current = getVoiceConnection(guildId);
-          if (current?.state.status === VoiceConnectionStatus.Ready && current.joinConfig.channelId === channelId) {
+          if (isExpectedVoiceChannel(current, channelId)) {
             recordAnnouncement(options?.announcement, 'started', channelId, channel.name);
           } else {
             onFailure('Voice connection was not ready when playback started');
+            player.stop(true);
           }
         },
         onFailure,
-        noDelay: options?.noDelay
+        noDelay: options?.noDelay,
+        expiresAt: options?.expiresAt
       });
       guildAudioQueues.set(guildId, queue);
 
@@ -940,6 +893,8 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
         guildIsPlaying.set(guildId, true);
         playNext(guildId, player);
       }
+      if (!failed) queued = true;
+      return queued;
     } catch (error: any) {
       debugLog(`Failed during execution of playLocalFile in channel ${channelId}: ${error.message}`);
       recordAnnouncement(options?.announcement, 'failed', channelId, undefined, error.message);
@@ -980,9 +935,6 @@ export async function initDiscordBot(
 
       client.on('ready', () => {
         debugLog(`Discord bot logged in and READY as: ${client?.user?.tag}`);
-        preCacheSpeechSounds().catch(err => {
-          debugLog(`Pre-caching error (non-fatal): ${err.message}`);
-        });
         startScheduleLoop(globalSchedule, globalSettings);
 
         // Register /ss global slash commands and clear redundant guild commands to prevent duplicates
@@ -1041,8 +993,10 @@ export async function initDiscordBot(
               try {
                 debugLog(`Interactions command (/ss) triggered by ${interaction.user.tag} for: "${textToSpeak}"`);
                 const cleanSpeech = await resolveMentions(textToSpeak, interaction.guild);
-                await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en');
-                await interaction.editReply({ content: `🗣️ *Speaking:* "${cleanWrittenText(textToSpeak)}"` }).catch(() => {});
+                const queued = await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en');
+                await interaction.editReply({
+                  content: queued ? `🗣️ *Queued:* "${cleanWrittenText(textToSpeak)}"` : '❌ Unable to queue voice audio. Check the bot logs and voice connection.'
+                }).catch(() => {});
               } catch (playErr: any) {
                 debugLog(`Failed to speak via interactions: ${playErr.message}`);
                 await interaction.editReply({ content: `❌ Stalled voice stream: ${playErr.message}` }).catch(() => {});
@@ -1077,11 +1031,9 @@ export async function initDiscordBot(
               const chName = 'name' in message.channel ? (message.channel as any).name : 'unknown-channel';
               debugLog(`Plain-text text transmission triggered by ${message.author.tag} in channel #${chName}: "${textToSpeak}"`);
               
-              // Instantly react to the Discord message for fast visual feedback
-              message.react('🗣️').catch(() => {});
-              
               const cleanSpeech = await resolveMentions(textToSpeak, message.guild);
-              await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en');
+              const queued = await playAudioInVoiceChannels(cleanSpeech, [voiceChannel.id], globalSettings.voiceLang || 'en');
+              message.react(queued ? '🗣️' : '❌').catch(err => debugLog(`Failed to react to speech request: ${err.message}`));
             } else {
               message.react('❌').catch(() => {});
             }
@@ -1138,15 +1090,6 @@ export async function initDiscordBot(
   }
 }
 
-// Ensure clean audio URL fetching via google-tts-api
-function getAudioUrl(text: string) {
-  return googleTTS.getAudioUrl(text, {
-    lang: 'en',
-    slow: false,
-    host: 'https://translate.google.com',
-  });
-}
-
 export function getAvailableVoiceChannels() {
   if (!client) return [];
   const channels: { id: string; name: string; guildName: string }[] = [];
@@ -1181,29 +1124,27 @@ export function getVoiceStatuses(): VoiceStatus[] {
 
 export async function testVoice(channelId: string, lang = 'en') {
   console.log(`Running test voice on channel ${channelId} with lang ${lang}`);
-  await playAudioInVoiceChannels("This is a test message to verify the voice channel connection.", [channelId], lang, true);
+  return playAudioInVoiceChannels("This is a test message to verify the voice channel connection.", [channelId], lang, true);
 }
 
-export async function playAudioInVoiceChannels(text: string, channelIds: string[], lang = 'en', disableAutoDetect = false, options?: PlaybackOptions) {
-  if (!channelIds || channelIds.length === 0) {
-    const fallbackId = process.env.DISCORD_VOICE_CHANNEL_ID;
-    if (fallbackId) channelIds = [fallbackId];
-    else {
-      recordAnnouncement(options?.announcement, 'failed', undefined, undefined, 'No voice channel configured');
-      return;
-    }
+export async function playAudioInVoiceChannels(text: string, channelIds: string[], lang = 'en', disableAutoDetect = false, options?: PlaybackOptions): Promise<boolean> {
+  channelIds = resolveScheduledChannels(channelIds);
+  if (!channelIds.length) {
+    recordAnnouncement(options?.announcement, 'failed', undefined, undefined, 'No voice channel selected and bot is not in a unique Mafia voice channel');
+    return false;
   }
   if (!client) {
     for (const id of channelIds) recordAnnouncement(options?.announcement, 'failed', id, undefined, 'Discord bot is offline');
-    return;
+    return false;
   }
 
   const cachedPath = await getOrCacheSpeechSound(text, lang, disableAutoDetect);
   if (cachedPath) {
-    await playLocalFileInChannels(cachedPath, channelIds, options);
+    return playLocalFileInChannels(cachedPath, channelIds, options);
   } else {
     debugLog(`Failed to get or cache audio for "${text}"`);
     for (const id of channelIds) recordAnnouncement(options?.announcement, 'failed', id, undefined, 'Speech audio generation failed');
+    return false;
   }
 }
 
@@ -1276,52 +1217,12 @@ export function startScheduleLoop(
     const events = globalSchedule.events;
     const tz = globalSettings.timezone || 'UTC';
     const offsetMs = getTzOffsetMs(tz, new Date(now));
-    const localNowDate = new Date(now + offsetMs);
-
-    let nextEvent: ScheduledEvent | null = null;
-    let nextTime = Infinity;
-
-    // Standard Next-event calculation logic using target timezone
-    events.filter((e: ScheduledEvent) => e.enabled).forEach((e: ScheduledEvent) => {
-       const [h, m] = e.time.split(':').map(Number);
-       
-       const year = localNowDate.getUTCFullYear();
-       const month = localNowDate.getUTCMonth();
-       const day = localNowDate.getUTCDate();
-       
-       const targetLocalTime = Date.UTC(year, month, day, h, m, 0, 0);
-       let t = targetLocalTime - offsetMs;
-       
-       const currentDay = localNowDate.getUTCDay();
-       if (!e.days || e.days.length === 0) {
-         // Only roll over if the event has been missed by more than 1 minute
-         if (t <= now - 60000) {
-           t += 24 * 60 * 60 * 1000;
-         }
-       } else {
-           if (e.days.includes(currentDay) && t > now - 60000) {
-               // valid for today
-           } else {
-               let daysToAdd = 1;
-               while (daysToAdd <= 7) {
-                   const nextDay = (currentDay + daysToAdd) % 7;
-                   if (e.days.includes(nextDay)) {
-                       t += daysToAdd * 24 * 60 * 60 * 1000;
-                       break;
-                   }
-                   daysToAdd++;
-               }
-           }
-       }
-       
-       if (t < nextTime) {
-         nextTime = t;
-         nextEvent = e;
-       }
-    });
-
-    const msLeft = nextEvent ? nextTime - now : Infinity;
-    const minsLeft = nextEvent ? Math.ceil(msLeft / 60000) : Infinity;
+    const occurrences = getEventOccurrences(events, now, offsetMs);
+    const nextOccurrence = occurrences.filter(item => item.time >= now)
+      .sort((a, b) => a.time - b.time)[0]
+      || occurrences.filter(item => item.time < now).sort((a, b) => b.time - a.time)[0];
+    const nextEvent = nextOccurrence?.event;
+    const minsLeft = nextOccurrence ? Math.ceil((nextOccurrence.time - now) / 60000) : Infinity;
 
     // Check and run auto-join every 10 seconds
     if (now - lastAutoJoinTime >= 10000) {
@@ -1330,18 +1231,13 @@ export function startScheduleLoop(
       let targetConnectionChannels: string[] = [];
 
       if (nextEvent) {
-          const warnMins = globalSettings.warnings || [];
-          
           // Stay continuously connected from 60 mins before the event starts until 5 mins after
           if (minsLeft <= 60 && minsLeft >= -5) {
              shouldBeConnected = true;
           }
           
           if (shouldBeConnected) {
-             targetConnectionChannels = nextEvent.channelIds || [];
-             if (targetConnectionChannels.length === 0 && process.env.DISCORD_VOICE_CHANNEL_ID) {
-                 targetConnectionChannels = [process.env.DISCORD_VOICE_CHANNEL_ID];
-             }
+                 targetConnectionChannels = resolveScheduledChannels(nextEvent.channelIds || []);
           }
       }
 
@@ -1360,7 +1256,9 @@ export function startScheduleLoop(
       if (shouldBeConnected && targetConnectionChannels.length > 0) {
           targetConnectionChannels.forEach(channelId => {
              client?.channels.fetch(channelId).then(channel => {
-                 if (channel?.type === ChannelType.GuildVoice) getOrCreateVoiceConnection(channel);
+                 if (channel?.type === ChannelType.GuildVoice && !guildIsPlaying.get(channel.guild.id)) {
+                   getOrCreateVoiceConnection(channel);
+                 }
              }).catch(()=>{});
           });
       } else if (!shouldBeConnected && activeGuildIds.size > 0) {
@@ -1375,143 +1273,108 @@ export function startScheduleLoop(
       }
     }
 
-    if (!nextEvent) return;
+    for (const { event: nextEvent, time: nextTime } of occurrences) {
+      const msLeft = nextTime - now;
+      const minsLeft = Math.ceil(msLeft / 60000);
+      const secsLeft = Math.ceil(msLeft / 1000);
 
-    const secsLeft = Math.ceil(msLeft / 1000);
+      const eventId = nextEvent.id;
+      const occurrenceId = `${eventId}_${nextTime}`;
+      const targetChannels = nextEvent.channelIds || [];
+      const announcement = (stage: string): AnnouncementContext => ({
+        eventName: nextEvent!.name, stage, scheduledFor: new Date(nextTime).toISOString()
+      });
 
-    const eventId = nextEvent.id;
-    const occurrenceId = `${eventId}_${nextTime}`;
-    const targetChannels = nextEvent.channelIds || [];
-    const announcement = (stage: string): AnnouncementContext => ({
-      eventName: nextEvent!.name, stage, scheduledFor: new Date(nextTime).toISOString()
-    });
+      if (!spokenMilestones.has(occurrenceId)) {
+        spokenMilestones.set(occurrenceId, new Set<string>());
 
-    if (!spokenMilestones.has(occurrenceId)) {
-      spokenMilestones.set(occurrenceId, new Set<string>());
-      
-      // Proactively pre-cache audio if event is less than 65 minutes away
+        // Memory cleanup for older occurrences
+        for (const [key] of spokenMilestones.entries()) {
+          const separator = key.lastIndexOf('_');
+          const keyEventId = key.slice(0, separator);
+          const keyTime = Number(key.slice(separator + 1));
+          if ((keyEventId === eventId && keyTime < nextTime) || (now - keyTime > 2 * 60 * 60 * 1000)) {
+            spokenMilestones.delete(key);
+          }
+        }
+      }
+      const milestones = spokenMilestones.get(occurrenceId)!;
+      const startText = eventStartText(nextEvent.name, globalSettings.voiceStartText || 'Clear comms and chat and get that win.');
+
       if (client && msLeft > 0 && msLeft < 65 * 60 * 1000) {
-        const cacheKey = `precached-${eventId}`;
-        const milestones = spokenMilestones.get(occurrenceId)!;
+        const cacheKey = `precached-${globalSettings.voiceLang}-${startText}-${globalSettings.warnings.join(',')}`;
         if (!milestones.has(cacheKey)) {
           milestones.add(cacheKey);
-          (async () => {
-            debugLog(`Proactively pre-caching audio for upcoming event: ${nextEvent!.name}`);
-            for (const warnMin of globalSettings.warnings) {
-              await getOrCacheSpeechSound(`Reminder: ${nextEvent!.name} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, globalSettings.voiceLang, true);
-            }
-            
-            // Pre-cache 10s countdown numbers
-            for (let i = 1; i <= 10; i++) {
-              await getOrCacheSpeechSound(i.toString(), globalSettings.voiceLang, true);
-            }
-            
-            const customStartText = globalSettings.voiceStartText || "Clear comms and chat and get that win.";
-            const isDefaultText = customStartText.trim().toLowerCase().startsWith("clear comms and chat");
-            if (!isDefaultText) {
-              await getOrCacheSpeechSound(`${customStartText} ${nextEvent!.name} is starting now.`, globalSettings.voiceLang, true);
-            } else {
-              await getOrCacheSpeechSound(`${nextEvent!.name} is starting now.`, globalSettings.voiceLang, true);
+          const eventName = nextEvent.name;
+          const lang = globalSettings.voiceLang;
+          const warnings = [...globalSettings.warnings];
+          void (async () => {
+            debugLog(`Proactively pre-caching audio for upcoming event: ${eventName}`);
+            await Promise.all(Array.from({ length: 10 }, (_, i) =>
+              getOrCacheSpeechSound(String(i + 1), lang, true, true)));
+            if (nextTime - Date.now() > 12000) {
+              for (const warnMin of warnings) {
+                await getOrCacheSpeechSound(`Reminder: ${eventName} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, lang, true);
+              }
+              await getOrCacheSpeechSound(startText, lang, true);
             }
           })().catch(err => debugLog(`Pre-caching task failed: ${err.message}`));
         }
       }
 
-      // Memory cleanup for older occurrences
-      for (const [key] of spokenMilestones.entries()) {
-        const keyEventId = key.split('_')[0];
-        const keyTime = Number(key.split('_')[1]);
-        if ((keyEventId === eventId && keyTime < nextTime) || (now - keyTime > 2 * 60 * 60 * 1000)) {
-          spokenMilestones.delete(key);
-        }
-      }
-    }
-    const milestones = spokenMilestones.get(occurrenceId)!;
-
-    // Trigger warnings
-    globalSettings.warnings.forEach((warnMin) => {
-      const milestoneKey = `warn-${warnMin}`;
-      if (minsLeft === warnMin && !milestones.has(milestoneKey) && msLeft > 0) {
-        milestones.add(milestoneKey);
-        playAudioInVoiceChannels(`Reminder: ${nextEvent!.name} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, targetChannels, globalSettings.voiceLang, true, { announcement: announcement(`${warnMin} minute warning`) });
-        debugLog(`Spoke warning milestone: ${milestoneKey} for ${nextEvent!.name}`);
-      }
-    });
-
-    // Handle standard countdown checks (custom warning audio intro, countdown details, and clear comms message at T-0)
-    if (globalSettings.voiceCountdown) {
-      const warningOffset = typeof globalSettings.warningAudioOffsetSec === 'number' ? globalSettings.warningAudioOffsetSec : 30;
-      if (msLeft > 0 && msLeft <= warningOffset * 1000) {
-        const milestoneKey = `warning-audio-${warningOffset}`;
-        if (!milestones.has(milestoneKey)) {
+      // Trigger warnings
+      globalSettings.warnings.forEach((warnMin) => {
+        const milestoneKey = `warn-${warnMin}`;
+        if (minsLeft === warnMin && !milestones.has(milestoneKey) && msLeft > 0) {
           milestones.add(milestoneKey);
-          if (globalSettings.enableWarningAudio !== false) {
-            const customFileName = globalSettings.warningAudioFileName || 'godfather-theme-15s.mp3';
-            const customAudioPath = path.join(process.cwd(), customFileName);
-            if (fs.existsSync(customAudioPath)) {
-              playLocalFileInChannels(customAudioPath, targetChannels, { volume: globalSettings.warningAudioVolume || 100, maxDurationSec: 10, announcement: announcement('Warning audio') });
-              debugLog(`Played custom audio "${customFileName}" milestone: ${milestoneKey} for ${nextEvent.name} with volume ${globalSettings.warningAudioVolume || 100}% playing for max 10s`);
-            } else {
-              const fallbackPath = path.join(process.cwd(), 'godfather-theme-15s.mp3');
-              if (fs.existsSync(fallbackPath)) {
-                playLocalFileInChannels(fallbackPath, targetChannels, { volume: 100, maxDurationSec: 10, announcement: announcement('Warning audio') });
-                debugLog(`Played fallback godfather audio milestone: ${milestoneKey} for ${nextEvent.name}`);
+          playAudioInVoiceChannels(`Reminder: ${nextEvent!.name} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, targetChannels, globalSettings.voiceLang, true, { announcement: announcement(`${warnMin} minute warning`) });
+          debugLog(`Spoke warning milestone: ${milestoneKey} for ${nextEvent!.name}`);
+        }
+      });
+
+      // Handle countdown details and the event-start message.
+      if (globalSettings.voiceCountdown) {
+        if (secsLeft <= 10 && secsLeft >= 1) {
+          const milestoneKey = `countdown-${secsLeft}`;
+          if (!milestones.has(milestoneKey)) {
+            milestones.add(milestoneKey);
+
+            // Use language-aware pre-caching mechanism
+            const numberText = secsLeft.toString();
+            const countdownAnnouncement = announcement(`Countdown ${numberText}`);
+            (async () => {
+              const cachedPath = await getOrCacheSpeechSound(numberText, globalSettings.voiceLang, true, true);
+              if (cachedPath) {
+                await playLocalFileInChannels(cachedPath, targetChannels, {
+                  noDelay: true, announcement: countdownAnnouncement,
+                  expiresAt: nextTime - secsLeft * 1000 + 500
+                });
               } else {
-                debugLog(`No warning audio file found at ${customAudioPath} or ${fallbackPath}`);
-                const ids = targetChannels.length ? targetChannels : [process.env.DISCORD_VOICE_CHANNEL_ID];
-                for (const id of ids) recordAnnouncement(announcement('Warning audio'), 'failed', id, undefined, 'Warning audio file not found');
+                debugLog(`Failed to cache countdown number: ${numberText}`);
+                const ids = resolveScheduledChannels(targetChannels);
+                if (!ids.length) ids.push(undefined);
+                for (const id of ids) recordAnnouncement(countdownAnnouncement, 'failed', id, undefined, 'Speech audio generation failed');
               }
-            }
-          } else {
-            debugLog(`Skipping custom warning audio milestone: ${milestoneKey} because it is disabled.`);
+            })();
+            debugLog(`Spoke countdown milestone: ${milestoneKey} for ${nextEvent.name}`);
+          }
+        } else if (secsLeft <= 0) {
+          const milestoneKey = 'countdown-0';
+          if (!milestones.has(milestoneKey)) {
+            milestones.add(milestoneKey);
+
+            playAudioInVoiceChannels(startText, targetChannels, globalSettings.voiceLang, true, { noDelay: true, announcement: announcement('Event start') });
+            debugLog(`Spoke starting-now milestone: ${milestoneKey} for ${nextEvent.name}`);
           }
         }
-      }
-      if (secsLeft <= 10 && secsLeft >= 1) {
-        const milestoneKey = `countdown-${secsLeft}`;
-        if (!milestones.has(milestoneKey)) {
-          milestones.add(milestoneKey);
-          
-          // Use language-aware pre-caching mechanism
-          const numberText = secsLeft.toString();
-          const countdownAnnouncement = announcement(`Countdown ${numberText}`);
-          (async () => {
-            const cachedPath = await getOrCacheSpeechSound(numberText, globalSettings.voiceLang, true);
-            if (cachedPath) {
-              playLocalFileInChannels(cachedPath, targetChannels, { noDelay: true, announcement: countdownAnnouncement });
-            } else {
-              debugLog(`Failed to cache countdown number: ${numberText}`);
-              const ids = targetChannels.length ? targetChannels : [process.env.DISCORD_VOICE_CHANNEL_ID];
-              for (const id of ids) recordAnnouncement(countdownAnnouncement, 'failed', id, undefined, 'Speech audio generation failed');
-            }
-          })();
-          debugLog(`Spoke countdown milestone: ${milestoneKey} for ${nextEvent.name}`);
-        }
-      } else if (secsLeft <= 0) {
-        const milestoneKey = 'countdown-0';
-        if (!milestones.has(milestoneKey)) {
-          milestones.add(milestoneKey);
-          
-          const customStartText = globalSettings.voiceStartText || "Clear comms and chat and get that win.";
-          const isDefaultText = customStartText.trim().toLowerCase().startsWith("clear comms and chat");
-          const clearCommsFile = cachedSpeechPaths.get('clear-comms');
-          
-          if (isDefaultText && clearCommsFile && fs.existsSync(clearCommsFile)) {
-            playLocalFileInChannels(clearCommsFile, targetChannels, { noDelay: true, announcement: announcement('Start message') });
-            playAudioInVoiceChannels(`${nextEvent!.name} is starting now.`, targetChannels, globalSettings.voiceLang, true, { noDelay: true, announcement: announcement('Event start') });
-          } else {
-            playAudioInVoiceChannels(`${customStartText} ${nextEvent.name} is starting now.`, targetChannels, globalSettings.voiceLang, true, { noDelay: true, announcement: announcement('Event start') });
+      } else {
+        if (secsLeft <= 0) {
+          const milestoneKey = 'countdown-0';
+          if (!milestones.has(milestoneKey)) {
+            milestones.add(milestoneKey);
+            playAudioInVoiceChannels(startText, targetChannels, globalSettings.voiceLang, true, { announcement: announcement('Event start') });
+            debugLog(`Spoke starting-now milestone (no countdown): ${milestoneKey} for ${nextEvent.name}`);
           }
-          debugLog(`Spoke starting-now milestone: ${milestoneKey} for ${nextEvent.name}`);
-        }
-      }
-    } else {
-      if (secsLeft <= 0) {
-        const milestoneKey = 'countdown-0';
-        if (!milestones.has(milestoneKey)) {
-          milestones.add(milestoneKey);
-          playAudioInVoiceChannels(`${nextEvent.name} is starting now.`, targetChannels, globalSettings.voiceLang, true, { announcement: announcement('Event start') });
-          debugLog(`Spoke starting-now milestone (no countdown): ${milestoneKey} for ${nextEvent.name}`);
         }
       }
     }

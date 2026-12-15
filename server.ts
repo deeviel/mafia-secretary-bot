@@ -43,11 +43,7 @@ export const globalSettings: DiscordBotSettings = {
   voiceCountdown: true,      // 10s countdown
   timezone: "Asia/Manila",
   voiceLang: "en",
-  voiceStartText: "Clear comms and chat and get that win.",
-  warningAudioOffsetSec: 30,
-  warningAudioFileName: "godfather-theme-15s.mp3",
-  warningAudioVolume: 100,
-  enableWarningAudio: true
+  voiceStartText: "Clear comms and chat and get that win."
 };
 
 function isScheduledEvent(value: unknown): value is ScheduledEvent {
@@ -80,33 +76,11 @@ try {
       console.error("Ignoring invalid saved schedule.");
     }
     if (prefs.settings) {
-      Object.assign(globalSettings, prefs.settings);
+      const { warningAudioOffsetSec, warningAudioFileName, warningAudioVolume, enableWarningAudio, ...settings } = prefs.settings;
+      Object.assign(globalSettings, settings);
     }
   }
 } catch (e) {}
-
-// Periodically clean up dynamic TTS audio cache to prevent storage bloat
-setInterval(() => {
-  try {
-    const files = fs.readdirSync(process.cwd());
-    const now = Date.now();
-    for (const file of files) {
-      if (file.startsWith('sound-cache-') && (file.endsWith('.ogg') || file.endsWith('.mp3'))) {
-        // MD5 hashes are 32 chars, so dynamic files have long names (length > 30)
-        // Static alert sounds (e.g., sound-cache-10.ogg) have short names and are kept
-        if (file.length > 30) {
-          const filePath = path.join(process.cwd(), file);
-          const stats = fs.statSync(filePath);
-          // Delete dynamic TTS files older than 24 hours
-          if (now - stats.mtimeMs > 24 * 60 * 60 * 1000) {
-            fs.unlinkSync(filePath);
-            console.log(`[Storage Cleanup] Deleted old TTS cache file: ${file}`);
-          }
-        }
-      }
-    }
-  } catch (e) {}
-}, 12 * 60 * 60 * 1000); // Check every 12 hours
 
 function savePrefs() {
   try {
@@ -186,64 +160,9 @@ async function startServer() {
     if (typeof req.body.voiceStartText === 'string') {
       globalSettings.voiceStartText = req.body.voiceStartText;
     }
-    if (typeof req.body.warningAudioOffsetSec === 'number') {
-      globalSettings.warningAudioOffsetSec = req.body.warningAudioOffsetSec;
-    }
-    if (typeof req.body.warningAudioFileName === 'string') {
-      globalSettings.warningAudioFileName = req.body.warningAudioFileName;
-    }
-    if (typeof req.body.warningAudioVolume === 'number') {
-      globalSettings.warningAudioVolume = req.body.warningAudioVolume;
-    }
-    if (typeof req.body.enableWarningAudio === 'boolean') {
-      globalSettings.enableWarningAudio = req.body.enableWarningAudio;
-    }
     globalSettings.timezone = "Asia/Manila";
     savePrefs();
     res.json({ success: true, settings: globalSettings });
-  });
-
-  // API to list customized/uploaded warning audio files
-  app.get("/api/audio-files", (req, res) => {
-    try {
-      const files = fs.readdirSync(process.cwd());
-      const mp3Files = files.filter(f => f.endsWith('.mp3') && !f.startsWith('sound-cache-') && !f.startsWith('tts-temp-'));
-      res.json({ files: mp3Files });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
-    }
-  });
-
-  // API to upload custom audio files
-  app.post("/api/upload-audio", (req, res) => {
-    const { name, data } = req.body;
-    if (!name || !data) {
-      return res.status(400).json({ error: "Missing name or data" });
-    }
-    
-    // Prevent directory traversal or malicious filenames
-    const cleanName = path.basename(name).replace(/[^a-zA-Z0-9.\-_]/g, "");
-    if (!cleanName.endsWith('.mp3')) {
-      return res.status(400).json({ error: "Only .mp3 files are allowed for security." });
-    }
-    
-    try {
-      // Decode base64
-      const buffer = Buffer.from(data, 'base64');
-      const targetPath = path.join(process.cwd(), cleanName);
-      
-      fs.writeFileSync(targetPath, buffer);
-      console.log(`Successfully uploaded custom audio file: ${cleanName} (${buffer.byteLength} bytes)`);
-      
-      // Auto upgrade settings to use this uploaded file
-      globalSettings.warningAudioFileName = cleanName;
-      savePrefs();
-      
-      res.json({ success: true, fileName: cleanName, message: "Audio uploaded successfully!" });
-    } catch (err: any) {
-      console.error("Audio upload error:", err);
-      res.status(500).json({ error: "Failed to save file: " + err.message });
-    }
   });
 
   // API to get discord voice channels
@@ -334,7 +253,8 @@ async function startServer() {
       }
       
       const startTime = Date.now();
-      await playAudioInVoiceChannels("Testing network latency now.", [channelId], lang || 'en', true);
+      const queued = await playAudioInVoiceChannels("Testing network latency now.", [channelId], lang || 'en', true);
+      if (!queued) return res.status(503).json({ error: "Unable to queue voice audio. Check the bot connection and channel." });
       const latency = Date.now() - startTime;
       
       res.json({ success: true, latency });
@@ -379,7 +299,8 @@ async function startServer() {
       const { channelId, lang } = req.body;
       if (!channelId) return res.status(400).json({ error: "Missing channelId" });
       
-      await testVoice(channelId, lang || 'en');
+      const queued = await testVoice(channelId, lang || 'en');
+      if (!queued) return res.status(503).json({ error: "Unable to queue voice audio. Check the bot connection and channel." });
       res.json({ success: true, message: "Test voice requested." });
     } catch (err: any) {
       console.error(err);
@@ -408,7 +329,7 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, process.env.HOST || "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 

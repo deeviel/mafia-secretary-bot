@@ -82,6 +82,13 @@ On the server, use `pm2 list` to identify the bot PID and `ps -o pid,ppid,rss,cm
 
 The dashboard records memory every five minutes and keeps samples and scheduled announcement history in `.diagnostics/` for 30 days. Back up this directory if history must survive redeployment. The history shows when playback starts or fails, not whether listeners actually heard it; alerts are shown in the dashboard only. The history panel displays 100 records per page.
 
+### Scheduled voice announcements
+The bot counts down from 10 to 1, then says the event name followed by the configured event-start message. The former warning soundtrack is no longer played; uploaded audio files are not deleted. If an event has no selected channels, announcements use the bot's current voice channel in the Discord server named `Mafia`, or `DISCORD_VOICE_CHANNEL_ID` if set. Select a channel on the event if the bot may not already be connected. Ambiguous or missing channels are reported as failures.
+
+Discord permits one voice connection per server. Select at most one channel per server for an event; simultaneous requests targeting different channels in the same server can interrupt each other and fail.
+
+Generated speech files unused for 24 hours are cleaned periodically. This controls disk usage, not the live speech queue. Countdown clips that miss their time while waiting for other speech are reported as failed rather than played late; ordinary speech is not cleared. Discord connectivity, other audio, and server load can still affect timing.
+
 ---
 
 ## 🔄 5. How to Rebuild & Redeploy on Updates
