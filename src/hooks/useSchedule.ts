@@ -17,7 +17,11 @@ export function useSchedule(
   const targetTimeRef = useRef<number | null>(null);
   const initialDurationRef = useRef<number | null>(null);
   const lastSpokenRef = useRef<number | null>(null);
+  const lastDisplayedSecondsRef = useRef<number | null>(null);
+  const lastProgressUpdateRef = useRef(0);
   const rafRef = useRef<number | null>(null);
+  const onEventTriggerRef = useRef(onEventTrigger);
+  onEventTriggerRef.current = onEventTrigger;
 
   const calculateUpcoming = useCallback(() => {
     if (events.length === 0) return null;
@@ -87,15 +91,18 @@ export function useSchedule(
     if (upcoming) {
         setNextEvent(upcoming.event);
         targetTimeRef.current = upcoming.time;
-        // Seed initial duration if null
-        if (initialDurationRef.current === null) {
-            initialDurationRef.current = upcoming.time - Date.now();
-        }
-        const msLeft = upcoming.time - Date.now();
-        setTimeLeft(Math.ceil(Math.max(0, msLeft) / 1000));
+        const msLeft = Math.max(1, upcoming.time - Date.now());
+        const secondsLeft = Math.ceil(msLeft / 1000);
+        initialDurationRef.current = msLeft;
+        lastSpokenRef.current = null;
+        lastDisplayedSecondsRef.current = secondsLeft;
+        lastProgressUpdateRef.current = Date.now();
+        setProgress(0);
+        setTimeLeft(secondsLeft);
     } else {
         setNextEvent(null);
         targetTimeRef.current = null;
+        lastDisplayedSecondsRef.current = 0;
         setTimeLeft(0);
         setProgress(0);
     }
@@ -112,6 +119,7 @@ export function useSchedule(
       targetTimeRef.current = upcoming.time;
       initialDurationRef.current = upcoming.time - Date.now();
       lastSpokenRef.current = null;
+      lastDisplayedSecondsRef.current = null;
       rafRef.current = requestAnimationFrame(tick);
       return;
     }
@@ -121,13 +129,14 @@ export function useSchedule(
 
     if (msLeft <= 0) {
       if (nextEvent) {
-        onEventTrigger(nextEvent);
+        onEventTriggerRef.current(nextEvent);
       }
       
       // Reset to find the next one
       setNextEvent(null);
       targetTimeRef.current = null;
       lastSpokenRef.current = null;
+      lastDisplayedSecondsRef.current = 0;
       setTimeLeft(0);
       setProgress(1); // flash full
       
@@ -136,10 +145,16 @@ export function useSchedule(
     }
 
     const secsLeft = Math.ceil(msLeft / 1000);
-    setTimeLeft(secsLeft);
+    if (lastDisplayedSecondsRef.current !== secsLeft) {
+      lastDisplayedSecondsRef.current = secsLeft;
+      setTimeLeft(secsLeft);
+    }
 
-    const initD = initialDurationRef.current || 1;
-    setProgress(1 - (msLeft / initD));
+    if (now - lastProgressUpdateRef.current >= 100) {
+      const initD = initialDurationRef.current || 1;
+      setProgress(1 - (msLeft / initD));
+      lastProgressUpdateRef.current = now;
+    }
 
     if (voiceCountdown) {
       if (secsLeft === 12 && lastSpokenRef.current !== 12) {
@@ -162,7 +177,7 @@ export function useSchedule(
     rafRef.current = requestAnimationFrame(tick);
 
 
-  }, [nextEvent, calculateUpcoming, voiceCountdown, onEventTrigger]);
+  }, [nextEvent, calculateUpcoming, voiceCountdown, warnings]);
 
   // Recalculate if events change
   useEffect(() => {

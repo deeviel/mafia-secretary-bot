@@ -5,9 +5,10 @@ import dotenv from "dotenv";
 import os from "os";
 import { WebSocketServer } from "ws";
 
-import { createServer as createViteServer } from "vite";
-import { initDiscordBot, getAvailableVoiceChannels, isDiscordConnected, playAudioInVoiceChannels } from "./discordBot.js";
+import { initDiscordBot, getAvailableVoiceChannels, getVoiceStatuses, isDiscordConnected, playAudioInVoiceChannels, startScheduleLoop } from "./discordBot.js";
 import { ScheduledEvent, DiscordBotSettings } from "./src/types.js";
+import { historyStore } from "./src/lib/history.js";
+import { APP_VERSION } from "./src/version.js";
 
 dotenv.config();
 
@@ -37,7 +38,7 @@ export const globalSchedule: { events: ScheduledEvent[] } = {
   ]
 };
 
-export const globalSettings: any = {
+export const globalSettings: DiscordBotSettings = {
   warnings: [30, 15, 5, 1], // Notification minutes
   voiceCountdown: true,      // 10s countdown
   timezone: "Asia/Manila",
@@ -49,6 +50,23 @@ export const globalSettings: any = {
   enableWarningAudio: true
 };
 
+function isScheduledEvent(value: unknown): value is ScheduledEvent {
+  if (typeof value !== 'object' || value === null) return false;
+  const event = value as Record<string, unknown>;
+  return typeof event.id === 'string' && event.id.trim().length > 0
+    && typeof event.name === 'string' && event.name.trim().length > 0
+    && typeof event.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.time)
+    && typeof event.enabled === 'boolean'
+    && (event.channelIds === undefined || (Array.isArray(event.channelIds) && event.channelIds.every(id => typeof id === 'string' && id.length > 0)))
+    && (event.days === undefined || (Array.isArray(event.days) && event.days.every(day => Number.isInteger(day) && day >= 0 && day <= 6)));
+}
+
+function isValidSchedule(value: unknown): value is ScheduledEvent[] {
+  return Array.isArray(value)
+    && value.every(isScheduledEvent)
+    && new Set(value.map(event => event.id)).size === value.length;
+}
+
 const PREFS_FILE = path.join(process.cwd(), '.discord-prefs.json');
 try {
   if (fs.existsSync(PREFS_FILE)) {
@@ -56,8 +74,10 @@ try {
     if (prefs.token) {
       process.env.DISCORD_TOKEN = prefs.token;
     }
-    if (prefs.schedule) {
+    if (isValidSchedule(prefs.schedule)) {
       globalSchedule.events = prefs.schedule;
+    } else if (prefs.schedule !== undefined) {
+      console.error("Ignoring invalid saved schedule.");
     }
     if (prefs.settings) {
       Object.assign(globalSettings, prefs.settings);
@@ -104,10 +124,32 @@ function savePrefs() {
 async function startServer() {
   const app = express();
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+  let previousCpuSample: { total: number; idle: number } | null = null;
+  let previousCpuSampleAt = 0;
+  let cachedCpuPercent = 0;
+  const sampleMemory = () => {
+    const memory = process.memoryUsage();
+    const hostTotalBytes = os.totalmem();
+    void historyStore.append('memory', {
+      timestamp: new Date().toISOString(),
+      hostTotalBytes,
+      hostUsedBytes: hostTotalBytes - os.freemem(),
+      processRssBytes: memory.rss,
+      processHeapUsedBytes: memory.heapUsed
+    }).then(() => historyStore.cleanup()).catch(error => {
+      console.error('Failed to record diagnostics:', error);
+    });
+  };
+  sampleMemory();
+  setInterval(sampleMemory, 5 * 60 * 1000).unref();
   
   app.use(express.json({ limit: '50mb' }));
 
   // Security Middleware removed as basic auth is handled by CloudPanel.
+
+  app.get("/api/version", (req, res) => {
+    res.set('Cache-Control', 'no-store').json({ version: APP_VERSION });
+  });
 
   // API to get events
   app.get("/api/schedule", (req, res) => {
@@ -116,11 +158,12 @@ async function startServer() {
 
   // API to update events
   app.post("/api/schedule", (req, res) => {
-    const { events } = req.body;
-    if (Array.isArray(events)) {
-      globalSchedule.events = events;
-      savePrefs();
+    const events = req.body?.events;
+    if (!isValidSchedule(events)) {
+      return res.status(400).json({ error: "Schedule must contain valid, uniquely identified events." });
     }
+    globalSchedule.events = events;
+    savePrefs();
     res.json({ success: true, events: globalSchedule.events });
   });
 
@@ -213,6 +256,33 @@ async function startServer() {
     res.json({ connected: isDiscordConnected() });
   });
 
+  app.get("/api/discord/voice-status", (req, res) => {
+    res.json({ connected: isDiscordConnected(), guilds: getVoiceStatuses() });
+  });
+
+  app.get("/api/diagnostics/announcements", async (req, res) => {
+    try {
+      const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) {
+        return res.status(400).json({ error: 'Invalid history offset' });
+      }
+      const records = await historyStore.read('announcements', 101, Date.now(), offset);
+      res.json({ records: records.slice(0, 100), hasMore: records.length > 100 });
+    } catch (error) {
+      console.error('Failed to read announcement history:', error);
+      res.status(500).json({ error: 'Failed to read announcement history' });
+    }
+  });
+
+  app.get("/api/diagnostics/memory", async (req, res) => {
+    try {
+      res.json({ samples: (await historyStore.read('memory', 9000)).reverse() });
+    } catch (error) {
+      console.error('Failed to read memory history:', error);
+      res.status(500).json({ error: 'Failed to read memory history' });
+    }
+  });
+
   // API to fetch system stats
   app.get("/api/system/stats", (req, res) => {
     try {
@@ -220,17 +290,35 @@ async function startServer() {
       const freeMem = os.freemem();
       const usedMem = totalMem - freeMem;
       const memPercent = Math.round((usedMem / totalMem) * 100);
+      const processMemory = process.memoryUsage();
       
       const cpus = os.cpus();
-      // Using load avg as a proxy for CPU %
-      const loadAvg = os.loadavg();
-      const cpuPercent = Math.round((loadAvg[0] / cpus.length) * 100);
+      const cpuSample = cpus.reduce((sample, cpu) => {
+        const times = cpu.times;
+        const total = Object.values(times).reduce((sum, value) => sum + value, 0);
+        return { total: sample.total + total, idle: sample.idle + times.idle };
+      }, { total: 0, idle: 0 });
+      const sampleAt = Date.now();
+      if (!previousCpuSample) {
+        previousCpuSample = cpuSample;
+        previousCpuSampleAt = sampleAt;
+      } else if (sampleAt - previousCpuSampleAt >= 1000) {
+        const elapsedTotal = cpuSample.total - previousCpuSample.total;
+        const elapsedIdle = cpuSample.idle - previousCpuSample.idle;
+        if (elapsedTotal > 0) {
+          cachedCpuPercent = Math.round(Math.max(0, Math.min(1, 1 - elapsedIdle / elapsedTotal)) * 100);
+        }
+        previousCpuSample = cpuSample;
+        previousCpuSampleAt = sampleAt;
+      }
 
       res.json({
-        cpuPercent: Math.min(cpuPercent, 100),
+        cpuPercent: cachedCpuPercent,
         memPercent,
         totalMem: Math.round(totalMem / (1024 * 1024 * 1024) * 10) / 10,
-        usedMem: Math.round(usedMem / (1024 * 1024 * 1024) * 10) / 10
+        usedMem: Math.round(usedMem / (1024 * 1024 * 1024) * 10) / 10,
+        processRssMb: Math.round(processMemory.rss / (1024 * 1024)),
+        processHeapUsedMb: Math.round(processMemory.heapUsed / (1024 * 1024))
       });
     } catch (e) {
       res.status(500).json({ error: "Failed to get stats" });
@@ -306,6 +394,7 @@ async function startServer() {
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -330,14 +419,13 @@ async function startServer() {
     });
   });
 
+  startScheduleLoop(globalSchedule, globalSettings);
+
   // Initialize Discord Bot
   if (process.env.DISCORD_TOKEN) {
-    try {
-      initDiscordBot(globalSchedule, globalSettings);
-      console.log("Discord bot initialized.");
-    } catch (e) {
-      console.error("Failed to initialize discord bot:", e);
-    }
+    initDiscordBot(globalSchedule, globalSettings)
+      .then(() => console.log("Discord bot initialized."))
+      .catch(e => console.error("Failed to initialize discord bot:", e));
   } else {
     console.log("DISCORD_TOKEN environment variable is not set. Discord features are disabled.");
   }

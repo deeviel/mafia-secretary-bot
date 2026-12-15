@@ -75,11 +75,20 @@ DISCORD_TOKEN="<INSERT_YOUR_DISCORD_BOT_TOKEN_HERE>"
 1. Go back to your CloudPanel Site Dashboard -> **SSL / TLS**.
 2. Assuming your DNS properly points to the server IP and has successfully propagated, click **Issue Certificate** (Let's Encrypt). This puts a secure padlock on your site!
 
+### Memory diagnostics
+The dashboard's **Host RAM** figure is for the entire server, including other processes and operating-system caches; it is not the bot's allocation. **Bot process** shows Node.js RSS and JavaScript heap usage in MiB. RSS includes the heap and native memory but excludes child processes such as FFmpeg.
+
+On the server, use `pm2 list` to identify the bot PID and `ps -o pid,ppid,rss,cmd -p <PID>` to inspect its RSS in KiB. Use `free -h` to inspect host memory, including available memory and caches. If the bot's RSS keeps growing, record its usage over time and check for additional Node.js or FFmpeg processes before changing memory limits. The PM2 `max_memory_restart` setting applies only when this app is actually managed using this configuration.
+
+The dashboard records memory every five minutes and keeps samples and scheduled announcement history in `.diagnostics/` for 30 days. Back up this directory if history must survive redeployment. The history shows when playback starts or fails, not whether listeners actually heard it; alerts are shown in the dashboard only. The history panel displays 100 records per page.
+
 ---
 
 ## 🔄 5. How to Rebuild & Redeploy on Updates
 
 When you make changes to the code (whether changing layouts, styling, times, schedules, voice options, or bot rules), you need to rebuild the assets and restart the application so that the running server operates your new code.
+
+Before each release, update `APP_VERSION` in `src/version.ts`. After deploying, check the version beside the app title and the `version` returned by `/api/version`; both should match the release. Preserve `.env`, `.discord-prefs.json`, `.diagnostics/`, and uploaded audio during deployment.
 
 Here are the standard steps to apply your updates:
 

@@ -9,6 +9,8 @@ import {
 import { useSchedule, ScheduledEvent } from './hooks/useSchedule';
 import { CircularProgress } from './components/CircularProgress';
 import { speech, VoiceOption } from './lib/speech';
+import type { AnnouncementRecord, MemorySample, VoiceStatus } from './types';
+import { APP_VERSION } from './version';
 
 let tzList: string[] = ['Asia/Manila', 'UTC'];
 
@@ -26,7 +28,17 @@ export default function App() {
   const [events, setEvents] = useState<ScheduledEvent[]>([]);
   const [voiceCountdown, setVoiceCountdown] = useState(true);
   const [warnings, setWarnings] = useState<number[]>([30, 15, 5, 1]);
-  const [logs, setLogs] = useState<{ id: string; time: string; msg: string }[]>([]);
+  const [announcementHistory, setAnnouncementHistory] = useState<AnnouncementRecord[]>([]);
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [olderHistory, setOlderHistory] = useState<AnnouncementRecord[]>([]);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [olderHasMore, setOlderHasMore] = useState(false);
+  const [historyPageError, setHistoryPageError] = useState('');
+  const [memoryHistory, setMemoryHistory] = useState<MemorySample[]>([]);
+  const [voiceStatuses, setVoiceStatuses] = useState<VoiceStatus[]>([]);
+  const [diagnosticsError, setDiagnosticsError] = useState('');
+  const [memoryHistoryError, setMemoryHistoryError] = useState('');
+  const [dismissedFailureId, setDismissedFailureId] = useState<string | null>(null);
   const [timezone, setTimezone] = useState<string>('Asia/Manila');
   
   // Custom audio & announcement settings
@@ -43,7 +55,7 @@ export default function App() {
   const [selectedVoice, setSelectedVoice] = useState<string>('');
   
   // System Monitor & Health
-  const [sysStats, setSysStats] = useState<{ cpuPercent: number, memPercent: number, totalMem: number, usedMem: number } | null>(null);
+  const [sysStats, setSysStats] = useState<{ cpuPercent: number, memPercent: number, totalMem: number, usedMem: number, processRssMb: number, processHeapUsedMb: number } | null>(null);
   const [wsConnected, setWsConnected] = useState<boolean | null>(null);
   const [testLatencyResult, setTestLatencyResult] = useState<number | null>(null);
   const [isTestingLatency, setIsTestingLatency] = useState(false);
@@ -113,6 +125,7 @@ export default function App() {
   const displayedChannels = showAllGuilds 
     ? availableChannels 
     : availableChannels.filter(c => c.guildName === 'Mafia');
+  const latestFailure = announcementHistory.find(record => record.status === 'failed');
 
   // Adaptive in-app notification toasts
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -190,18 +203,61 @@ export default function App() {
         }).catch(() => {});
     };
     fetchSystemStats();
+    const fetchDiagnostics = async () => {
+      try {
+        const [voiceResponse, historyResponse] = await Promise.all([
+          fetch('/api/discord/voice-status'),
+          fetch('/api/diagnostics/announcements')
+        ]);
+        if (!voiceResponse.ok || !historyResponse.ok) throw new Error('Unable to load voice status or announcement history');
+        const [voice, history] = await Promise.all([voiceResponse.json(), historyResponse.json()]);
+        setVoiceStatuses(voice.guilds);
+        setAnnouncementHistory(history.records);
+        setHistoryHasMore(history.hasMore);
+        setDiagnosticsError('');
+      } catch (error) {
+        console.error('Diagnostics refresh failed:', error);
+        setDiagnosticsError('Voice status or announcement history could not be loaded.');
+      }
+    };
+    const fetchMemoryHistory = async () => {
+      try {
+        const response = await fetch('/api/diagnostics/memory');
+        if (!response.ok) throw new Error('Unable to load memory history');
+        const data = await response.json();
+        setMemoryHistory(data.samples);
+        setMemoryHistoryError('');
+      } catch (error) {
+        console.error('Memory history refresh failed:', error);
+        setMemoryHistoryError('Memory history could not be loaded.');
+      }
+    };
+    void fetchDiagnostics();
+    void fetchMemoryHistory();
     
     // WebSocket for health monitoring
-    let ws: WebSocket;
+    let ws: WebSocket | null = null;
+    let reconnectTimeout: number | null = null;
+    let disposed = false;
     const connectWs = () => {
+      if (disposed) return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${protocol}//${window.location.host}`);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => {
-        setWsConnected(false);
-        setTimeout(connectWs, 3000);
+      const socket = new WebSocket(`${protocol}//${window.location.host}`);
+      ws = socket;
+      socket.onopen = () => {
+        if (!disposed) setWsConnected(true);
       };
-      ws.onerror = () => setWsConnected(false);
+      socket.onclose = () => {
+        if (disposed) return;
+        setWsConnected(false);
+        reconnectTimeout = window.setTimeout(() => {
+          reconnectTimeout = null;
+          connectWs();
+        }, 3000);
+      };
+      socket.onerror = () => {
+        if (!disposed) setWsConnected(false);
+      };
     };
     connectWs();
 
@@ -209,7 +265,9 @@ export default function App() {
     const intv = setInterval(() => {
       fetchDiscordStatus();
       fetchSystemStats();
+      void fetchDiagnostics();
     }, 5000);
+    const memoryIntv = setInterval(fetchMemoryHistory, 5 * 60 * 1000);
 
     fetch('/api/settings')
       .then(async res => {
@@ -258,10 +316,38 @@ export default function App() {
     });
     
     return () => {
+      disposed = true;
       clearInterval(intv);
+      clearInterval(memoryIntv);
+      if (reconnectTimeout !== null) window.clearTimeout(reconnectTimeout);
+      ws?.close();
       unsubscribeSpeech();
     };
   }, []);
+
+  useEffect(() => {
+    if (historyOffset === 0) return;
+    let active = true;
+    setOlderHistory([]);
+    setOlderHasMore(false);
+    setHistoryPageError('');
+    fetch(`/api/diagnostics/announcements?offset=${historyOffset}`)
+      .then(async response => {
+        if (!response.ok) throw new Error('Unable to load older announcements');
+        return response.json();
+      })
+      .then(data => {
+        if (!active) return;
+        setOlderHistory(data.records);
+        setOlderHasMore(data.hasMore);
+        setHistoryPageError('');
+      })
+      .catch(error => {
+        console.error('Announcement history page failed:', error);
+        if (active) setHistoryPageError('Older announcement history could not be loaded.');
+      });
+    return () => { active = false; };
+  }, [historyOffset]);
 
   const syncSchedule = (updatedEvents: ScheduledEvent[]) => {
     setEvents(updatedEvents);
@@ -411,16 +497,6 @@ export default function App() {
 
   const handleEventTrigger = (event: ScheduledEvent) => {
     speech.speak(event.name + " is starting now.", 1.0, true);
-    
-    const now = new Date();
-    setLogs(prev => [
-      {
-        id: crypto.randomUUID(),
-        time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        msg: `Triggered: ${event.name}`
-      },
-      ...prev
-    ].slice(0, 10)); // keep last 10
   };
 
   const {
@@ -507,6 +583,9 @@ export default function App() {
             <h1 className="text-xl md:text-2xl font-bold uppercase tracking-[0.2em] text-white">
               MAFIA SECRETARY
             </h1>
+            <span className="text-[10px] font-mono text-slate-400" aria-label={`App version ${APP_VERSION}`}>
+              v{APP_VERSION}
+            </span>
           </div>
           <div className="mt-2 flex items-center gap-2">
             <div className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]' : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.5)] animate-pulse'}`}></div>
@@ -539,6 +618,18 @@ export default function App() {
         
         {/* Left Column: Chronology & Audio Briefings */}
         <div className="space-y-8">
+          {diagnosticsError && (
+            <div role="alert" className="bg-rose-950/40 border border-rose-800/50 rounded-xl p-3 text-xs text-rose-300">{diagnosticsError}</div>
+          )}
+          {memoryHistoryError && (
+            <div role="alert" className="bg-rose-950/40 border border-rose-800/50 rounded-xl p-3 text-xs text-rose-300">{memoryHistoryError}</div>
+          )}
+          {latestFailure && latestFailure.id !== dismissedFailureId && (
+            <div role="alert" className="bg-rose-950/40 border border-rose-700/50 rounded-xl p-4 text-xs text-rose-200 flex justify-between gap-3">
+              <span>Announcement failed: {latestFailure.eventName} — {latestFailure.stage} ({latestFailure.channelName || latestFailure.channelId || 'no channel'}): {latestFailure.error}</span>
+              <button onClick={() => setDismissedFailureId(latestFailure.id)} aria-label="Dismiss failure alert"><X className="w-4 h-4" /></button>
+            </div>
+          )}
           
           {/* Executive Chronometer Card */}
           <div className="relative overflow-hidden bg-gradient-to-b from-[#111522] to-[#0E1119] border border-rose-950/15 rounded-3xl p-8 flex flex-col items-center justify-center shadow-2xl ring-1 ring-white/5">
@@ -936,7 +1027,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="bg-[#07090F] border border-slate-800/60 p-4 rounded-2xl flex flex-col justify-center">
-                  <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 mb-2">Memory Allocation</span>
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 mb-2">Host RAM (all processes)</span>
                   <div className="flex items-end gap-2">
                     <span className="text-2xl font-bold font-mono text-emerald-400 leading-none">{sysStats.memPercent}%</span>
                     <span className="text-[10px] font-mono text-slate-500 mb-1 leading-none">{sysStats.usedMem} / {sysStats.totalMem} GB</span>
@@ -944,11 +1035,60 @@ export default function App() {
                   <div className="w-full bg-slate-800/50 rounded-full h-1 mt-3">
                     <div className="bg-emerald-500 h-1 rounded-full transition-all duration-1000" style={{ width: `${sysStats.memPercent}%` }}></div>
                   </div>
+                  <span className="text-[10px] font-mono text-slate-400 mt-2" title="Node.js process only; excludes child processes such as FFmpeg.">
+                    Bot process: {sysStats.processRssMb} MiB RSS ({sysStats.processHeapUsedMb} MiB heap)
+                  </span>
                 </div>
               </div>
             ) : (
               <div className="text-xs font-mono text-slate-500">Loading system metrics...</div>
             )}
+            <div className="mt-4 border-t border-slate-800 pt-4">
+              <p className="text-[10px] font-mono uppercase text-slate-400 mb-2">Voice connections</p>
+              {!isDiscordConnected ? (
+                <p className="text-xs text-rose-400">Discord bot offline</p>
+              ) : voiceStatuses.length === 0 ? (
+                <p className="text-xs text-slate-500">No voice connections available.</p>
+              ) : voiceStatuses.map(voice => (
+                <p key={voice.guildId} className="text-xs text-slate-400 py-1">
+                  {voice.guildName}: <span className={voice.status === 'ready' ? 'text-emerald-400' : 'text-slate-400'}>{voice.status}</span>
+                  {voice.channelId && <> — {voice.channelName || voice.channelId}</>}
+                </p>
+              ))}
+            </div>
+            <div className="mt-4 border-t border-slate-800 pt-4">
+              <p className="text-[10px] font-mono uppercase text-slate-400 mb-2">Memory trend — 30 days</p>
+              {memoryHistory.length < 2 ? (
+                <p className="text-xs text-slate-500">Collecting samples every 5 minutes.</p>
+              ) : (
+                <div className="space-y-3">
+                  {([
+                    ['Bot RSS', 'processRssBytes'],
+                    ['Host used', 'hostUsedBytes']
+                  ] as const).map(([label, key]) => {
+                    const step = Math.max(1, Math.ceil(memoryHistory.length / 200));
+                    const samples = memoryHistory.filter((_, index) => index % step === 0 || index === memoryHistory.length - 1);
+                    const max = Math.max(1, ...samples.map(sample => sample[key]));
+                    const firstTime = Date.parse(samples[0].timestamp);
+                    const duration = Date.parse(samples[samples.length - 1].timestamp) - firstTime;
+                    const points = samples.map((sample, index) => `${duration > 0 ? (Date.parse(sample.timestamp) - firstTime) * 100 / duration : index * 100 / (samples.length - 1)},${40 - sample[key] * 38 / max}`).join(' ');
+                    return (
+                      <div key={key}>
+                        <div className="flex justify-between text-[10px] font-mono text-slate-400">
+                          <span>{label}</span>
+                          <span>{(memoryHistory[memoryHistory.length - 1][key] / 1024 / 1024).toFixed(0)} MiB</span>
+                        </div>
+                        <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="w-full h-10" role="img" aria-label={`${label} memory trend`}>
+                          <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1" className="text-emerald-400" vectorEffect="non-scaling-stroke" />
+                        </svg>
+                      </div>
+                    );
+                  })}
+                  <p className="text-[10px] text-slate-500">First: {new Date(memoryHistory[0].timestamp).toLocaleString()} · Latest: {new Date(memoryHistory[memoryHistory.length - 1].timestamp).toLocaleString()}</p>
+                  <p className="text-[10px] text-slate-500">Bot RSS excludes child processes such as FFmpeg. Each graph has its own scale.</p>
+                </div>
+              )}
+            </div>
           </div>
 
         </div>
@@ -1207,12 +1347,14 @@ export default function App() {
           <div className="bg-[#111522] border border-rose-950/15 rounded-3xl p-6 shadow-xl flex-1 max-h-[280px] ring-1 ring-white/5 flex flex-col">
             <div className="flex items-center gap-2 mb-4 pb-3 border-b border-rose-950/10">
               <History className="w-5 h-5 text-rose-500" />
-              <h2 className="text-xs font-bold font-mono uppercase tracking-[0.15em] text-white">Trigger History Log</h2>
+              <h2 className="text-xs font-bold font-mono uppercase tracking-[0.15em] text-white">Announcement History (30 days)</h2>
             </div>
             
             <div className="flex-1 overflow-y-auto pr-2 space-y-2.5 custom-scrollbar">
               <AnimatePresence initial={false}>
-                {logs.length === 0 ? (
+                {historyPageError && historyOffset > 0 ? (
+                  <p role="alert" className="text-xs text-rose-400">{historyPageError}</p>
+                ) : (historyOffset === 0 ? announcementHistory : olderHistory).length === 0 ? (
                   <motion.div 
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
@@ -1222,7 +1364,7 @@ export default function App() {
                     Standby. No transmissions registered.
                   </motion.div>
                 ) : (
-                  logs.map((log) => (
+                  (historyOffset === 0 ? announcementHistory : olderHistory).map((log) => (
                     <motion.div
                       key={log.id}
                       initial={{ opacity: 0, y: 10, scale: 0.95 }}
@@ -1231,13 +1373,19 @@ export default function App() {
                     >
                       <div className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0 mt-2 animate-pulse" />
                       <div className="flex-1">
-                        <p className="text-xs text-slate-300 font-mono font-medium">{log.msg}</p>
-                        <p className="text-[10px] text-slate-500 font-mono mt-0.5">{log.time} Manila Time</p>
+                        <p className={`text-xs font-mono font-medium ${log.status === 'failed' ? 'text-rose-400' : 'text-slate-300'}`}>{log.status === 'failed' ? 'Failed' : 'Playback started'}: {log.eventName} — {log.stage}</p>
+                        <p className="text-[10px] text-slate-500 font-mono mt-0.5">{log.channelName || log.channelId || 'No channel'} · {new Date(log.timestamp).toLocaleString('en-US', { timeZone: 'Asia/Manila' })} Manila</p>
+                        {log.error && <p className="text-[10px] text-rose-400 mt-1">{log.error}</p>}
                       </div>
                     </motion.div>
                   ))
                 )}
               </AnimatePresence>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400 mt-3">
+              <button type="button" disabled={historyOffset === 0} onClick={() => setHistoryOffset(Math.max(0, historyOffset - 100))} className="disabled:opacity-40">Newer</button>
+              <span>Page {historyOffset / 100 + 1}</span>
+              <button type="button" disabled={!(historyOffset === 0 ? historyHasMore : olderHasMore)} onClick={() => setHistoryOffset(historyOffset + 100)} className="disabled:opacity-40">Older</button>
             </div>
           </div>
 
