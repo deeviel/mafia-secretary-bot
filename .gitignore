@@ -10,3 +10,4 @@ coverage/
 .discord-prefs.json
 .discord-prefs.json.backup
 .diagnostics/
+.kokoro-cache/

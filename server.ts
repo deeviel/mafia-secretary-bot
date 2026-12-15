@@ -5,8 +5,11 @@ import dotenv from "dotenv";
 import os from "os";
 import { WebSocketServer } from "ws";
 
-import { initDiscordBot, getAvailableVoiceChannels, getVoiceStatuses, isDiscordConnected, playAudioInVoiceChannels, startScheduleLoop } from "./discordBot.js";
+import { configureSpeech, getOrCacheSpeechSound, initDiscordBot, getAvailableVoiceChannels, getVoiceStatuses, isDiscordConnected, playAudioInVoiceChannels, startScheduleLoop } from "./discordBot.js";
 import { ScheduledEvent, DiscordBotSettings } from "./src/types.js";
+import { isKokoroVoice, isSpeechEngine } from "./src/lib/ttsOptions.js";
+import { transcodeBrowserSample } from "./src/lib/announcements.js";
+import ffmpeg from "ffmpeg-static";
 import { historyStore } from "./src/lib/history.js";
 import { APP_VERSION } from "./src/version.js";
 
@@ -43,7 +46,9 @@ export const globalSettings: DiscordBotSettings = {
   voiceCountdown: true,      // 10s countdown
   timezone: "Asia/Manila",
   voiceLang: "en",
-  voiceStartText: "Clear comms and chat and get that win."
+  voiceStartText: "Clear comms and chat and get that win.",
+  speechEngine: "kokoro",
+  kokoroVoice: "af_heart"
 };
 
 function isScheduledEvent(value: unknown): value is ScheduledEvent {
@@ -82,6 +87,16 @@ try {
   }
 } catch (e) {}
 
+if (!isSpeechEngine(globalSettings.speechEngine)) {
+  console.error("Invalid saved speech engine; using Kokoro.");
+  globalSettings.speechEngine = 'kokoro';
+}
+if (!isKokoroVoice(globalSettings.kokoroVoice)) {
+  console.error("Invalid saved Kokoro voice; using af_heart.");
+  globalSettings.kokoroVoice = 'af_heart';
+}
+configureSpeech(globalSettings);
+
 function savePrefs() {
   try {
     const data = {
@@ -90,8 +105,10 @@ function savePrefs() {
       settings: globalSettings
     };
     fs.writeFileSync(PREFS_FILE, JSON.stringify(data, null, 2));
+    return true;
   } catch (e) {
     console.error("Failed to write prefs:", e);
+    return false;
   }
 }
 
@@ -148,6 +165,13 @@ async function startServer() {
 
   // API to update settings
   app.post("/api/settings", (req, res) => {
+    if (req.body.speechEngine !== undefined && !isSpeechEngine(req.body.speechEngine)) {
+      return res.status(400).json({ error: "Invalid speech engine." });
+    }
+    if (req.body.kokoroVoice !== undefined && !isKokoroVoice(req.body.kokoroVoice)) {
+      return res.status(400).json({ error: "Invalid Kokoro voice." });
+    }
+    const previousSettings = { ...globalSettings };
     if (req.body.warnings && Array.isArray(req.body.warnings)) {
       globalSettings.warnings = req.body.warnings;
     }
@@ -160,9 +184,33 @@ async function startServer() {
     if (typeof req.body.voiceStartText === 'string') {
       globalSettings.voiceStartText = req.body.voiceStartText;
     }
+    if (isSpeechEngine(req.body.speechEngine)) globalSettings.speechEngine = req.body.speechEngine;
+    if (isKokoroVoice(req.body.kokoroVoice)) globalSettings.kokoroVoice = req.body.kokoroVoice;
     globalSettings.timezone = "Asia/Manila";
-    savePrefs();
+    if (!savePrefs()) {
+      Object.assign(globalSettings, previousSettings);
+      return res.status(500).json({ error: "Could not save settings." });
+    }
     res.json({ success: true, settings: globalSettings });
+  });
+
+  app.post("/api/speech/sample", async (req, res) => {
+    const { speechEngine, kokoroVoice } = req.body || {};
+    if (!isSpeechEngine(speechEngine) || !isKokoroVoice(kokoroVoice)) {
+      return res.status(400).json({ error: "Invalid speech engine or Kokoro voice." });
+    }
+    try {
+      const file = await getOrCacheSpeechSound(
+        "Hello team. Your event is starting soon. Clear comms and get that win.",
+        'en', true, false, { speechEngine, kokoroVoice }
+      );
+      if (!file || !ffmpeg) throw new Error('Speech generation or FFmpeg unavailable');
+      const wav = await transcodeBrowserSample(ffmpeg, await fs.promises.readFile(file));
+      res.type('audio/wav').send(wav);
+    } catch (error) {
+      console.error("Voice sample failed:", error);
+      res.status(503).json({ error: "Voice generation failed. Check the server logs and model download." });
+    }
   });
 
   // API to get discord voice channels

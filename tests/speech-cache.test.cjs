@@ -36,7 +36,7 @@ test('concurrent speech requests share completed cache files', async () => {
     for (const countdown of [true, false]) {
       requests = 0;
       const results = await Promise.all(Array.from({ length: 10 }, () =>
-        bot.getOrCacheSpeechSound(countdown ? '10' : 'Hello team', 'en', true, countdown)));
+        bot.getOrCacheSpeechSound(countdown ? '10' : 'Hello team', 'en', true, countdown, { speechEngine: 'google' })));
       assert.equal(requests, 1);
       assert.ok(results[0]);
       assert.ok(results.every(result => result === results[0]));
@@ -49,6 +49,14 @@ test('concurrent speech requests share completed cache files', async () => {
       if (countdown) assert.ok(duration < 1);
       else assert.ok(duration > 1.4, 'ordinary speech keeps its existing padding');
     }
+
+    requests = 0;
+    const filipino = await bot.getOrCacheSpeechSound('Kumusta ka', 'fil', true, false, { speechEngine: 'kokoro' });
+    assert.ok(filipino);
+    assert.equal(requests, 1, 'Filipino uses Google even when Kokoro is selected');
+    const sameFilipino = await bot.getOrCacheSpeechSound('Kumusta ka', 'fil', true, false, { speechEngine: 'google' });
+    assert.equal(sameFilipino, filipino);
+    assert.equal(requests, 1);
   } finally {
     global.fetch = originalFetch;
     global.setInterval = originalSetInterval;

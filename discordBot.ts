@@ -18,6 +18,9 @@ import { currentMafiaChannel, discardExpiredCountdowns, isExpectedVoiceChannel, 
 import { eventStartText } from './src/lib/eventText.js';
 import { expandSpeechSlang } from './src/lib/speechPronunciation.js';
 import { getEventOccurrences } from './src/lib/schedule.js';
+import { generateKokoro } from './src/lib/kokoro.js';
+import { speechEngineForLanguage } from './src/lib/ttsOptions.js';
+import type { KokoroVoice, SpeechEngine } from './src/lib/ttsOptions.js';
 import ffmpeg from 'ffmpeg-static';
 import path from 'path';
 import fs from 'fs';
@@ -653,8 +656,13 @@ export function getOrCreateGuildPlayer(guildId: string, connection: any) {
 
 const countdownCacheRequests = new Map<string, Promise<string | null>>();
 const speechCacheRequests = new Map<string, Promise<string | null>>();
+let speechSettings: Pick<DiscordBotSettings, 'speechEngine' | 'kokoroVoice'> = {};
 
-export async function getOrCacheSpeechSound(text: string, lang: string, disableAutoDetect = false, countdown = false): Promise<string | null> {
+export function configureSpeech(settings: Pick<DiscordBotSettings, 'speechEngine' | 'kokoroVoice'>) {
+  speechSettings = settings;
+}
+
+export async function getOrCacheSpeechSound(text: string, lang: string, disableAutoDetect = false, countdown = false, selection = speechSettings): Promise<string | null> {
   if (!text || !text.trim()) return null;
 
   let resolvedLang = lang ? lang.toLowerCase().replace('_', '-') : 'en';
@@ -675,7 +683,9 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
   const spokenText = applyPhonetics(text, resolvedLang);
   if (!spokenText || !spokenText.trim()) return null;
 
-  const hash = crypto.createHash('md5').update(spokenText + resolvedLang + (countdown ? '-countdown-v1' : '')).digest('hex');
+  const engine: SpeechEngine = speechEngineForLanguage(selection.speechEngine || 'kokoro', resolvedLang);
+  const voice: KokoroVoice = selection.kokoroVoice || 'af_heart';
+  const hash = crypto.createHash('md5').update(JSON.stringify([spokenText, resolvedLang, engine, engine === 'kokoro' ? voice : '', countdown ? 'countdown-v2' : 'speech-v1'])).digest('hex');
   const targetOggPath = path.join(process.cwd(), `sound-cache-${hash}.ogg`);
   const targetMp3Path = path.join(process.cwd(), `sound-cache-${hash}.mp3`);
   const existingRequest = (countdown ? countdownCacheRequests : speechCacheRequests).get(hash);
@@ -698,10 +708,16 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
     const request = (async () => {
       try {
         if (!ffmpeg) throw new Error('FFmpeg is required for countdown audio');
-        const url = googleTTS.getAudioUrl(spokenText, { lang: resolvedLang, slow: false, host: 'https://translate.google.com' });
-        const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-        if (!response.ok) throw new Error(`Google TTS returned status ${response.status}`);
-        const opus = await transcodeCountdown(ffmpeg, Buffer.from(await response.arrayBuffer()));
+        let audio: Buffer;
+        if (engine === 'kokoro') {
+          audio = await generateKokoro(spokenText, voice);
+        } else {
+          const url = googleTTS.getAudioUrl(spokenText, { lang: resolvedLang, slow: false, host: 'https://translate.google.com' });
+          const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+          if (!response.ok) throw new Error(`Google TTS returned status ${response.status}`);
+          audio = Buffer.from(await response.arrayBuffer());
+        }
+        const opus = await transcodeCountdown(ffmpeg, audio, engine === 'kokoro');
         await fs.promises.writeFile(targetOggPath, opus);
         return targetOggPath;
       } catch (error) {
@@ -723,7 +739,9 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
     try {
       let arrayBuf: Buffer;
 
-      if (spokenText.length <= 190) {
+      if (engine === 'kokoro') {
+        arrayBuf = await generateKokoro(spokenText, voice);
+      } else if (spokenText.length <= 190) {
         const url = googleTTS.getAudioUrl(spokenText, {
           lang: resolvedLang,
           slow: false,
@@ -760,6 +778,7 @@ export async function getOrCacheSpeechSound(text: string, lang: string, disableA
         }
       }
 
+      if (engine === 'kokoro') throw new Error('FFmpeg is required for Kokoro speech');
       await fs.promises.writeFile(targetMp3Path, arrayBuf);
       return targetMp3Path;
     } catch (err: any) {
@@ -1302,7 +1321,7 @@ export function startScheduleLoop(
       const startText = eventStartText(nextEvent.name, globalSettings.voiceStartText || 'Clear comms and chat and get that win.');
 
       if (client && msLeft > 0 && msLeft < 65 * 60 * 1000) {
-        const cacheKey = `precached-${globalSettings.voiceLang}-${startText}-${globalSettings.warnings.join(',')}`;
+        const cacheKey = `precached-${globalSettings.voiceLang}-${globalSettings.speechEngine}-${globalSettings.kokoroVoice}-${startText}-${globalSettings.warnings.join(',')}`;
         if (!milestones.has(cacheKey)) {
           milestones.add(cacheKey);
           const eventName = nextEvent.name;
@@ -1310,10 +1329,16 @@ export function startScheduleLoop(
           const warnings = [...globalSettings.warnings];
           void (async () => {
             debugLog(`Proactively pre-caching audio for upcoming event: ${eventName}`);
+            const currentWarnings = nextTime - Date.now() > 12000
+              ? warnings.filter(warnMin => Math.ceil((nextTime - Date.now()) / 60000) === warnMin)
+              : [];
+            for (const warnMin of currentWarnings) {
+              await getOrCacheSpeechSound(`Reminder: ${eventName} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, lang, true);
+            }
             await Promise.all(Array.from({ length: 10 }, (_, i) =>
               getOrCacheSpeechSound(String(i + 1), lang, true, true)));
             if (nextTime - Date.now() > 12000) {
-              for (const warnMin of warnings) {
+              for (const warnMin of warnings.filter(warnMin => !currentWarnings.includes(warnMin))) {
                 await getOrCacheSpeechSound(`Reminder: ${eventName} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, lang, true);
               }
               await getOrCacheSpeechSound(startText, lang, true);

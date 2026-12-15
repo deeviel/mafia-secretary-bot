@@ -11,6 +11,8 @@ import { speech, VoiceOption } from './lib/speech';
 import type { AnnouncementRecord, MemorySample, VoiceStatus } from './types';
 import { APP_VERSION } from './version';
 import { eventStartText } from './lib/eventText';
+import { isKokoroVoice, isSpeechEngine } from './lib/ttsOptions';
+import type { KokoroVoice, SpeechEngine } from './lib/ttsOptions';
 
 let tzList: string[] = ['Asia/Manila', 'UTC'];
 
@@ -47,6 +49,16 @@ export default function App() {
   // Voice settings
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [selectedVoice, setSelectedVoice] = useState<string>('');
+  const [speechEngine, setSpeechEngine] = useState<SpeechEngine>('kokoro');
+  const [kokoroVoice, setKokoroVoice] = useState<KokoroVoice>('af_heart');
+  const [voiceSettingsBusy, setVoiceSettingsBusy] = useState(false);
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [sampleUrl, setSampleUrl] = useState('');
+  const [botVoiceError, setBotVoiceError] = useState('');
+
+  useEffect(() => () => {
+    if (sampleUrl) URL.revokeObjectURL(sampleUrl);
+  }, [sampleUrl]);
   
   // System Monitor & Health
   const [sysStats, setSysStats] = useState<{ cpuPercent: number, memPercent: number, totalMem: number, usedMem: number, processRssMb: number, processHeapUsedMb: number } | null>(null);
@@ -262,6 +274,8 @@ export default function App() {
         if (data.warnings) setWarnings(data.warnings);
         if (typeof data.voiceCountdown === 'boolean') setVoiceCountdown(data.voiceCountdown);
         if (typeof data.voiceStartText === 'string') setVoiceStartText(data.voiceStartText);
+        if (isSpeechEngine(data.speechEngine)) setSpeechEngine(data.speechEngine);
+        if (isKokoroVoice(data.kokoroVoice)) setKokoroVoice(data.kokoroVoice);
         setTimezone("Asia/Manila");
         // Ensure backend setting is set to Asia/Manila too
         fetch('/api/settings', {
@@ -373,6 +387,45 @@ export default function App() {
     speech.speak("Voice updated successfully.", 1.0, true);
     const v = voices.find(v => v.uri === uri);
     if (v) syncSettings(warnings, voiceCountdown, v.lang);
+  };
+
+  const updateBotVoice = async (engine: SpeechEngine, voice: KokoroVoice) => {
+    setVoiceSettingsBusy(true);
+    setBotVoiceError('');
+    try {
+      const response = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ speechEngine: engine, kokoroVoice: voice })
+      });
+      if (!response.ok) throw new Error((await response.json()).error || 'Could not save bot voice settings.');
+      setSpeechEngine(engine);
+      setKokoroVoice(voice);
+      setSampleUrl('');
+    } catch (error) {
+      setBotVoiceError(error instanceof Error ? error.message : 'Could not save bot voice settings.');
+    } finally {
+      setVoiceSettingsBusy(false);
+    }
+  };
+
+  const playBotSample = async () => {
+    setSampleBusy(true);
+    setBotVoiceError('');
+    setSampleUrl('');
+    try {
+      const response = await fetch('/api/speech/sample', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ speechEngine, kokoroVoice })
+      });
+      if (!response.ok) throw new Error((await response.json()).error || 'Could not generate voice sample.');
+      setSampleUrl(URL.createObjectURL(await response.blob()));
+    } catch (error) {
+      setBotVoiceError(error instanceof Error ? error.message : 'Could not generate voice sample.');
+    } finally {
+      setSampleBusy(false);
+    }
   };
 
   const handleDiscordConnect = (e: React.FormEvent) => {
@@ -754,6 +807,32 @@ export default function App() {
             </div>
             
             <div className="space-y-4 text-xs font-mono">
+              <div>
+                <label htmlFor="bot-engine" className="text-[10px] text-slate-500 uppercase tracking-widest font-bold block mb-1.5">Discord English Voice Engine</label>
+                <select id="bot-engine" value={speechEngine} disabled={voiceSettingsBusy}
+                  onChange={e => { if (isSpeechEngine(e.target.value)) void updateBotVoice(e.target.value, kokoroVoice); }}
+                  className="w-full bg-[#07090F] border border-slate-800 text-slate-300 rounded-xl px-3 py-2.5">
+                  <option value="kokoro">Kokoro (local)</option>
+                  <option value="google">Google TTS</option>
+                </select>
+                {speechEngine === 'kokoro' && (
+                  <select aria-label="Kokoro voice" value={kokoroVoice} disabled={voiceSettingsBusy}
+                    onChange={e => { if (isKokoroVoice(e.target.value)) void updateBotVoice(speechEngine, e.target.value); }}
+                    className="w-full mt-2 bg-[#07090F] border border-slate-800 text-slate-300 rounded-xl px-3 py-2.5">
+                    <option value="af_heart">Heart (American female)</option>
+                    <option value="af_bella">Bella (American female)</option>
+                    <option value="am_adam">Adam (American male)</option>
+                    <option value="bf_emma">Emma (British female)</option>
+                  </select>
+                )}
+                <p className="text-[10px] text-slate-500 mt-1">Applies to Discord commands and warnings. Filipino and other non-English speech use Google TTS. The first Kokoro sample downloads the model and may take several minutes.</p>
+                <button type="button" disabled={sampleBusy || voiceSettingsBusy} onClick={() => void playBotSample()}
+                  className="mt-2 bg-rose-950/40 border border-rose-900/30 text-rose-400 px-4 py-2 rounded-xl disabled:opacity-50">
+                  {sampleBusy ? 'Generating sample...' : 'Generate voice sample'}
+                </button>
+                {sampleUrl && <audio className="mt-2 w-full" controls src={sampleUrl} onError={() => setBotVoiceError('The browser could not play the voice sample.')} />}
+                {botVoiceError && <p role="alert" className="text-rose-400 mt-2">{botVoiceError}</p>}
+              </div>
               {/* Feature 1: Custom Event Start Speech Text */}
               <div>
                 <label className="text-[10px] text-slate-500 uppercase tracking-widest font-bold block mb-1.5">
@@ -890,7 +969,7 @@ export default function App() {
             {/* Voice option selection */}
             {voices.length > 0 && voiceCountdown && (
               <div className="mb-5">
-                <label className="text-[10px] text-slate-500 uppercase tracking-widest font-bold font-mono block mb-1.5">Voice Synthesis Profile</label>
+                <label className="text-[10px] text-slate-500 uppercase tracking-widest font-bold font-mono block mb-1.5">Browser Voice (also sets Discord announcement language)</label>
                 <select
                   value={selectedVoice}
                   onChange={handleVoiceChange}

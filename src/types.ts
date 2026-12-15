@@ -1,3 +1,5 @@
+import type { KokoroVoice, SpeechEngine } from './lib/ttsOptions';
+
 export interface ScheduledEvent {
   id: string;
   name: string;
@@ -13,6 +15,8 @@ export interface DiscordBotSettings {
   timezone?: string;
   voiceLang?: string;
   voiceStartText?: string;
+  speechEngine?: SpeechEngine;
+  kokoroVoice?: KokoroVoice;
 }
 
 export interface AnnouncementRecord {

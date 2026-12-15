@@ -24,12 +24,14 @@ export function isExpectedVoiceChannel(
   return connection?.state.status === 'ready' && connection.joinConfig.channelId === channelId;
 }
 
-export function transcodeSpeech(ffmpegPath: string, audio: Buffer, countdown = false): Promise<Buffer> {
+export function transcodeSpeech(ffmpegPath: string, audio: Buffer, countdown = false, kokoro = false): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const process = spawn(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
       '-af', countdown
-        ? 'silenceremove=start_periods=1:start_duration=0.01:start_threshold=-45dB,atempo=1.35,atrim=duration=0.85'
+        ? kokoro
+          ? 'silenceremove=start_periods=1:start_duration=0.01:start_threshold=-40dB:stop_periods=-1:stop_duration=0.12:stop_threshold=-40dB,atempo=1.35,atrim=duration=0.85'
+          : 'silenceremove=start_periods=1:start_duration=0.01:start_threshold=-45dB,atempo=1.35,atrim=duration=0.85'
         : 'adelay=500|500,apad=pad_dur=0.6',
       '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '2',
       '-f', 'ogg', 'pipe:1'
@@ -53,6 +55,26 @@ export function transcodeSpeech(ffmpegPath: string, audio: Buffer, countdown = f
   });
 }
 
-export function transcodeCountdown(ffmpegPath: string, audio: Buffer): Promise<Buffer> {
-  return transcodeSpeech(ffmpegPath, audio, true);
+export function transcodeCountdown(ffmpegPath: string, audio: Buffer, kokoro = false): Promise<Buffer> {
+  return transcodeSpeech(ffmpegPath, audio, true, kokoro);
+}
+
+export function transcodeBrowserSample(ffmpegPath: string, audio: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const process = spawn(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
+      '-c:a', 'pcm_s16le', '-ar', '24000', '-ac', '1', '-f', 'wav', 'pipe:1'
+    ]);
+    const output: Buffer[] = [];
+    const errors: Buffer[] = [];
+    process.stdout.on('data', chunk => output.push(chunk));
+    process.stderr.on('data', chunk => errors.push(chunk));
+    process.on('error', reject);
+    process.stdin.on('error', reject);
+    process.on('close', code => {
+      if (code !== 0) reject(new Error(`Sample conversion failed: ${Buffer.concat(errors).toString().trim()}`));
+      else resolve(Buffer.concat(output));
+    });
+    process.stdin.end(audio);
+  });
 }

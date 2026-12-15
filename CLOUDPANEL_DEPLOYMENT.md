@@ -89,6 +89,11 @@ Discord permits one voice connection per server. Select at most one channel per 
 
 Generated speech files unused for 24 hours are cleaned periodically. This controls disk usage, not the live speech queue. Countdown clips that miss their time while waiting for other speech are reported as failed rather than played late; ordinary speech is not cleared. Discord connectivity, other audio, and server load can still affect timing.
 
+### Kokoro speech
+The Discord bot uses local Kokoro `af_heart` for English by default; select a different voice or Google TTS under Broadcast Audio Settings. Filipino and other non-English speech continue to use Google TTS. The browser voice selector is separate, although it also sets the Discord announcement language. The sample button tests the selected English bot voice without a Discord connection.
+
+The first Kokoro request downloads the quantized model (approximately 92 MB plus supporting files) from Hugging Face and loads it into memory. Allow outbound HTTPS and sufficient disk and RAM; inference can take several seconds and results vary by server. The first request may take several minutes. The model stays loaded in a worker thread and contributes to the bot process RSS. Countdown clips are generated ahead of scheduled events, but a cold start or late configuration change can still cause missed countdowns; check announcement failures. If generation fails, it is reported rather than silently switching engines. Set `KOKORO_CACHE_DIR` to an absolute, writable persistent path to relocate the default `.kokoro-cache/`; preserve that directory on deployment to avoid repeated downloads. Generated speech files remain subject to the existing cleanup.
+
 ---
 
 ## 🔄 5. How to Rebuild & Redeploy on Updates
