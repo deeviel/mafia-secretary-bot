@@ -687,6 +687,26 @@ export function configureSpeech(settings: Pick<DiscordBotSettings, 'speechEngine
   speechSettings = settings;
 }
 
+let warmedVoiceKey = '';
+
+// Loads the model and the selected voice file, then caches the countdown numbers,
+// so the first warning after a voice change is not delayed by generation.
+export function warmSpeech(lang = 'en') {
+  const selection = { ...speechSettings };
+  if ((selection.speechEngine || 'kokoro') !== 'kokoro') return;
+  const voice = selection.kokoroVoice || 'af_heart';
+  if (warmedVoiceKey === voice) return;
+  warmedVoiceKey = voice;
+  void (async () => {
+    await generateKokoro('Ready.', voice);
+    for (let n = 10; n >= 1; n--) await getOrCacheSpeechSound(String(n), lang, true, true, selection);
+    debugLog(`Warmed Kokoro voice ${voice}`);
+  })().catch(err => {
+    if (warmedVoiceKey === voice) warmedVoiceKey = '';
+    debugLog(`Kokoro warm-up failed: ${err.message}`);
+  });
+}
+
 export async function getOrCacheSpeechSound(text: string, lang: string, disableAutoDetect = false, countdown = false, selection = speechSettings): Promise<string | null> {
   if (!text || !text.trim()) return null;
 

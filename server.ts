@@ -5,7 +5,7 @@ import dotenv from "dotenv";
 import os from "os";
 import { WebSocketServer } from "ws";
 
-import { configureSpeech, getOrCacheSpeechSound, initDiscordBot, getAvailableVoiceChannels, getVoiceStatuses, isDiscordConnected, playAudioInVoiceChannels, startScheduleLoop } from "./discordBot.js";
+import { configureSpeech, warmSpeech, getOrCacheSpeechSound, initDiscordBot, getAvailableVoiceChannels, getVoiceStatuses, isDiscordConnected, playAudioInVoiceChannels, startScheduleLoop } from "./discordBot.js";
 import { ScheduledEvent, DiscordBotSettings } from "./src/types.js";
 import { isKokoroVoice, isSpeechEngine } from "./src/lib/ttsOptions.js";
 import { transcodeBrowserSample } from "./src/lib/announcements.js";
@@ -106,6 +106,7 @@ if (!isKokoroVoice(globalSettings.kokoroVoice)) {
   globalSettings.kokoroVoice = 'af_heart';
 }
 configureSpeech(globalSettings);
+warmSpeech(globalSettings.voiceLang);
 
 function savePrefs() {
   try {
@@ -220,6 +221,7 @@ async function startServer() {
       Object.assign(globalSettings, previousSettings);
       return res.status(500).json({ error: "Could not save settings." });
     }
+    warmSpeech(globalSettings.voiceLang);
     res.json({ success: true, settings: globalSettings });
   });
 
