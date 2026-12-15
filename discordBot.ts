@@ -919,7 +919,6 @@ export async function playLocalFileInChannels(filePath: string, channelIds: stri
         playNext(guildId, player);
       }
       if (!failed) queued = true;
-      return queued;
     } catch (error: any) {
       debugLog(`Failed during execution of playLocalFile in channel ${channelId}: ${error.message}`);
       reportPlaybackFailure(options, 'Voice channel access or playback failed. Check bot permissions and server logs.', channelId);
@@ -1237,13 +1236,21 @@ export function startScheduleLoop(
   
   let lastAutoJoinTime = 0;
   const spokenMilestones = new Map<string, Set<string>>();
+  let offsetTimeZone = '';
+  let offsetSecond = NaN;
+  let cachedOffsetMs = 0;
 
   scheduleInterval = setInterval(() => {
     const now = Date.now();
     const events = globalSchedule.events;
     const tz = globalSettings.timezone || 'UTC';
-    const offsetMs = getTzOffsetMs(tz, new Date(now));
-    const occurrences = getEventOccurrences(events, now, offsetMs);
+    const second = Math.floor(now / 1000);
+    if (tz !== offsetTimeZone || second !== offsetSecond) {
+      cachedOffsetMs = getTzOffsetMs(tz, new Date(now));
+      offsetTimeZone = tz;
+      offsetSecond = second;
+    }
+    const occurrences = getEventOccurrences(events, now, cachedOffsetMs);
     const nextOccurrence = occurrences.filter(item => item.time >= now)
       .sort((a, b) => a.time - b.time)[0]
       || occurrences.filter(item => item.time < now).sort((a, b) => b.time - a.time)[0];
@@ -1325,7 +1332,7 @@ export function startScheduleLoop(
         }
       }
       const milestones = spokenMilestones.get(occurrenceId)!;
-      const startText = eventStartText(nextEvent.name, globalSettings.voiceStartText || 'Clear comms and chat and get that win.');
+      const startText = eventStartText(nextEvent.name, globalSettings.voiceStartText ?? 'Clear comms and chat and get that win.');
 
       if (client && msLeft > 0 && msLeft < 65 * 60 * 1000) {
         const cacheKey = `precached-${globalSettings.voiceLang}-${globalSettings.speechEngine}-${globalSettings.kokoroVoice}-${startText}-${globalSettings.warnings.join(',')}`;
@@ -1343,7 +1350,7 @@ export function startScheduleLoop(
               await getOrCacheSpeechSound(`Reminder: ${eventName} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, lang, true);
             }
             await Promise.all(Array.from({ length: 10 }, (_, i) =>
-              getOrCacheSpeechSound(String(i + 1), lang, true, true)));
+              getOrCacheSpeechSound(String(10 - i), lang, true, true)));
             if (nextTime - Date.now() > 12000) {
               for (const warnMin of warnings.filter(warnMin => !currentWarnings.includes(warnMin))) {
                 await getOrCacheSpeechSound(`Reminder: ${eventName} starts in ${warnMin} minute${warnMin > 1 ? 's' : ''}.`, lang, true);

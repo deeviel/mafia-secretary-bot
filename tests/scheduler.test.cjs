@@ -6,6 +6,7 @@ test('a just-started event does not block another event warning', async () => {
   const originalInterval = global.setInterval;
   const originalAppend = fs.appendFileSync;
   const originalNow = Date.now;
+  const originalFormatToParts = Intl.DateTimeFormat.prototype.formatToParts;
   let tick;
   try {
     global.setInterval = () => ({ unref() {} });
@@ -17,18 +18,34 @@ test('a just-started event does not block another event warning', async () => {
     try {
       historyStore.append = async (kind, record) => { records.push(record); };
       global.setInterval = callback => { tick = callback; return 1; };
-      Date.now = () => Date.parse('2026-12-15T04:00:00Z');
+      let now = Date.parse('2026-12-15T04:00:00Z');
+      let offsetReads = 0;
+      Date.now = () => now;
+      Intl.DateTimeFormat.prototype.formatToParts = function (...args) {
+        offsetReads++;
+        return originalFormatToParts.apply(this, args);
+      };
+      const settings = { warnings: [1], voiceCountdown: false, timezone: 'Asia/Manila', voiceLang: 'en' };
       bot.startScheduleLoop({
         events: [
           { id: 'first_event', name: 'First', time: '12:00', enabled: true, channelIds: ['1'] },
           { id: 'second', name: 'Second', time: '12:01', enabled: true, channelIds: ['1'] }
         ]
-      }, { warnings: [1], voiceCountdown: false, timezone: 'Asia/Manila', voiceLang: 'en' });
+      }, settings);
       tick();
       assert.deepEqual(records.map(record => [record.eventName, record.stage]), [
         ['First', 'Event start'],
         ['Second', '1 minute warning']
       ]);
+      tick();
+      tick();
+      assert.equal(offsetReads, 2, 'timezone offset is reused within the same second');
+      now += 1000;
+      tick();
+      assert.equal(offsetReads, 4, 'timezone offset is recalculated on the next second');
+      settings.timezone = 'UTC';
+      tick();
+      assert.equal(offsetReads, 6, 'timezone changes invalidate the cached offset');
     } finally {
       historyStore.append = originalHistoryAppend;
     }
@@ -36,6 +53,7 @@ test('a just-started event does not block another event warning', async () => {
     global.setInterval = originalInterval;
     fs.appendFileSync = originalAppend;
     Date.now = originalNow;
+    Intl.DateTimeFormat.prototype.formatToParts = originalFormatToParts;
   }
 });
 

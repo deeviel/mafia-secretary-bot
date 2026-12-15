@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Play, Pause, History, CheckCircle2, Plus, Trash2, CalendarClock, 
@@ -28,6 +28,8 @@ const format12Hour = (timeStr: string) => {
 
 export default function App() {
   const [events, setEvents] = useState<ScheduledEvent[]>([]);
+  const scheduleSave = useRef(Promise.resolve());
+  const scheduleRevision = useRef(0);
   const [voiceCountdown, setVoiceCountdown] = useState(true);
   const [warnings, setWarnings] = useState<number[]>([30, 15, 5, 1]);
   const [announcementHistory, setAnnouncementHistory] = useState<AnnouncementRecord[]>([]);
@@ -344,11 +346,31 @@ export default function App() {
 
   const syncSchedule = (updatedEvents: ScheduledEvent[]) => {
     setEvents(updatedEvents);
-    fetch('/api/schedule', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ events: updatedEvents })
-    }).catch(console.error);
+    const revision = ++scheduleRevision.current;
+    scheduleSave.current = scheduleSave.current.then(async () => {
+      try {
+        const response = await fetch('/api/schedule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ events: updatedEvents })
+        });
+        if (!response.ok) throw new Error('Schedule could not be saved.');
+      } catch (error) {
+        console.error('Schedule update failed:', error);
+        showToast('Schedule could not be saved. Check the connection and try again.', 'error');
+        if (revision === scheduleRevision.current) {
+          try {
+            const response = await fetch('/api/schedule');
+            if (!response.ok) throw new Error('Unable to reload schedule');
+            const saved = await response.json();
+            if (revision === scheduleRevision.current && Array.isArray(saved)) setEvents(saved);
+          } catch (reloadError) {
+            console.error('Schedule reload failed:', reloadError);
+            showToast('Schedule could not be saved or reloaded. Refresh the page.', 'error');
+          }
+        }
+      }
+    });
   };
 
   const syncSettings = (
@@ -361,13 +383,11 @@ export default function App() {
     setVoiceCountdown(updatedVoiceCountdown);
     if (newVoiceStartText !== undefined) setVoiceStartText(newVoiceStartText);
 
-    const lang = newVoiceLang || voices.find(v => v.uri === selectedVoice)?.lang || 'en';
-    
     const postBody = {
       warnings: updatedWarnings,
       voiceCountdown: updatedVoiceCountdown,
       timezone,
-      voiceLang: lang,
+      ...(newVoiceLang !== undefined ? { voiceLang: newVoiceLang } : {}),
       voiceStartText: newVoiceStartText !== undefined ? newVoiceStartText : voiceStartText
     };
 
@@ -375,7 +395,12 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(postBody)
-    }).catch(console.error);
+    }).then(response => {
+      if (!response.ok) throw new Error('Settings could not be saved.');
+    }).catch(error => {
+      console.error('Settings update failed:', error);
+      showToast('Settings could not be saved. Refresh the page and try again.', 'error');
+    });
   };
 
   const handleVoiceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {

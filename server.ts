@@ -68,6 +68,12 @@ function isValidSchedule(value: unknown): value is ScheduledEvent[] {
     && new Set(value.map(event => event.id)).size === value.length;
 }
 
+function isValidWarnings(value: unknown): value is number[] {
+  return Array.isArray(value)
+    && value.every(warning => Number.isSafeInteger(warning) && warning > 0)
+    && new Set(value).size === value.length;
+}
+
 const PREFS_FILE = path.join(process.cwd(), '.discord-prefs.json');
 try {
   if (fs.existsSync(PREFS_FILE)) {
@@ -90,6 +96,10 @@ try {
 if (!isSpeechEngine(globalSettings.speechEngine)) {
   console.error("Invalid saved speech engine; using Kokoro.");
   globalSettings.speechEngine = 'kokoro';
+}
+if (!isValidWarnings(globalSettings.warnings)) {
+  console.error("Invalid saved warning settings; using defaults.");
+  globalSettings.warnings = [30, 15, 5, 1];
 }
 if (!isKokoroVoice(globalSettings.kokoroVoice)) {
   console.error("Invalid saved Kokoro voice; using af_heart.");
@@ -153,8 +163,12 @@ async function startServer() {
     if (!isValidSchedule(events)) {
       return res.status(400).json({ error: "Schedule must contain valid, uniquely identified events." });
     }
+    const previousEvents = globalSchedule.events;
     globalSchedule.events = events;
-    savePrefs();
+    if (!savePrefs()) {
+      globalSchedule.events = previousEvents;
+      return res.status(500).json({ error: "Could not save schedule." });
+    }
     res.json({ success: true, events: globalSchedule.events });
   });
 
@@ -165,6 +179,9 @@ async function startServer() {
 
   // API to update settings
   app.post("/api/settings", (req, res) => {
+    if (req.body.warnings !== undefined && !isValidWarnings(req.body.warnings)) {
+      return res.status(400).json({ error: "Warnings must be unique positive whole numbers." });
+    }
     if (req.body.speechEngine !== undefined && !isSpeechEngine(req.body.speechEngine)) {
       return res.status(400).json({ error: "Invalid speech engine." });
     }
@@ -172,7 +189,7 @@ async function startServer() {
       return res.status(400).json({ error: "Invalid Kokoro voice." });
     }
     const previousSettings = { ...globalSettings };
-    if (req.body.warnings && Array.isArray(req.body.warnings)) {
+    if (isValidWarnings(req.body.warnings)) {
       globalSettings.warnings = req.body.warnings;
     }
     if (typeof req.body.voiceCountdown === 'boolean') {
