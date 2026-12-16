@@ -458,8 +458,26 @@ const STRONG_TAGALOG_WORDS = new Set([
   'gawa', 'gumawa', 'bili', 'bumili', 'bayad', 'magbayad', 'hintay', 'maghintay', 'usap', 'magusap', 'sabi', 'sinabi',
   'tanong', 'sagot', 'alam', 'intindi', 'nood', 'manood', 'basa', 'magbasa', 'sulat', 'magsulat', 'laro', 'maglaro',
   'panalo', 'talo', 'patay', 'buhay', 'pumatay', 'botohan', 'ayos', 'basta', 'talaga', 'sige', 'mismo',
-  'sobra', 'grabe', 'sayang', 'ingat', 'tulong', 'sanay', 'tagal', 'sandali', 'saglit', 'mukha', 'lahat'
+  'sobra', 'grabe', 'sayang', 'ingat', 'tulong', 'sanay', 'tagal', 'sandali', 'saglit', 'mukha', 'lahat',
+  'mahal', 'kita', 'bukas', 'mamaya', 'ngayon', 'kahapon', 'kanina', 'ngayong', 'palagi', 'lagi', 'minsan', 'madalas',
+  'bahay', 'kaibigan', 'kapatid', 'nanay', 'tatay', 'lola', 'lolo', 'anak', 'pagkain', 'tubig', 'kape',
+  'ganda', 'maganda', 'pogi', 'bilis', 'mabilis', 'bagal', 'mabagal', 'galing', 'magaling', 'pagod', 'gutom', 'antok', 'init', 'lamig',
+  'mali', 'tama', 'totoo', 'sinungaling', 'oo', 'opo', 'hoy', 'uy', 'aba', 'naku', 'diyos', 'sana', 'baka', 'siguro',
+  'ginagawa', 'ginawa', 'gagawin', 'kumain', 'kakain', 'kain', 'uminom', 'matulog', 'natutulog', 'gising', 'magising',
+  'pupunta', 'punta', 'galing', 'uwi', 'umuwi', 'bahay', 'trabaho', 'eskwela', 'klase', 'guro', 'estudyante',
+  'ayoko', 'ayokong', 'gusto', 'gustong', 'ayoko', 'ewan', 'ewan', 'bahala', 'sige', 'teka', 'sandali', 'tama', 'mabuti', 'masaya', 'malungkot',
+  'kayong', 'tayong', 'akong', 'siyang', 'ninyo', 'ninyong', 'natin', 'namin', 'kanila', 'amin', 'atin', 'iyo', 'iyong', 'yung', 'yong', 'nung', 'noong',
+  'hirap', 'mahirap', 'dali', 'madali', 'lakas', 'malakas', 'hina', 'mahina', 'bagong', 'luma', 'bago', 'maraming', 'marami', 'konti', 'kaunti', 'onti',
+  'pano', 'bakit', 'kelan', 'sino', 'nino', 'kanino', 'gaano', 'magkano', 'ilang', 'anong', 'aling', 'saang',
+  'kuha', 'kunin', 'bigay', 'ibigay', 'tingin', 'tignan', 'tingnan', 'dinig', 'pakinggan', 'isip', 'isipin', 'tawag', 'tumawag',
+  'pasensya', 'paumanhin', 'pakiusap', 'pakibukas', 'pakisara', 'paki', 'mahalaga', 'importante'
 ]);
+
+// Words that are also common English, so they alone do not mark a sentence as Taglish.
+const AMBIGUOUS_TAGALOG_WORDS = new Set(['ate', 'pre', 'tol', 'pala', 'gabi', 'bago', 'mismo', 'oras', 'mukha', 'sana', 'baka', 'kita', 'mama', 'ano', 'wag', 'tara']);
+
+// Particles that are distinctly Filipino and rarely appear in English text.
+const TAGALOG_PARTICLES = new Set(['ba', 'po', 'opo', 'ho', 'oho', 'daw', 'raw', 'mga', 'ang', 'ng', 'kayo']);
 
 const MINOR_TAGALOG_WORDS = new Set([
   'ang', 'mga', 'ng', 'sa', 'kay', 'kina', 'ni', 'nina', 'si', 'sina', 'ay',
@@ -500,14 +518,18 @@ export function detectSentenceLanguage(text: string, preferredLang = 'en'): stri
 
   let tagalogScore = 0;
   let englishScore = 0;
+  let taglishHit = false;
 
   for (const word of words) {
     if (STRONG_TAGALOG_WORDS.has(word)) {
       tagalogScore += 2;
+      if (!AMBIGUOUS_TAGALOG_WORDS.has(word)) taglishHit = true;
     } else if (MINOR_TAGALOG_WORDS.has(word)) {
       tagalogScore += 1;
+      if (TAGALOG_PARTICLES.has(word)) taglishHit = true;
     } else if (/^(mag|nag|pag|pinag|nakipag|makipag|naka|maka|nagpa|magpa|pinapa|napag|mapag)[a-z]{3,}$/i.test(word) && !STANDARD_ENGLISH_WORDS.has(word) && !STRONG_ENGLISH_WORDS.has(word)) {
       tagalogScore += 2;
+      taglishHit = true;
     }
 
     if (STRONG_ENGLISH_WORDS.has(word)) {
@@ -519,8 +541,8 @@ export function detectSentenceLanguage(text: string, preferredLang = 'en'): stri
     }
   }
 
-  // If majority is English or tied, strictly use natural English voice
-  if (englishScore >= tagalogScore) {
+  // Any distinctly Filipino word (Taglish included) goes to Google; Kokoro mispronounces Tagalog.
+  if (!taglishHit && (englishScore > tagalogScore || tagalogScore === 0)) {
     if (preferredLang && preferredLang.startsWith('en')) {
       return preferredLang;
     }
