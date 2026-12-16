@@ -11,26 +11,21 @@ env.cacheDir = workerData.cacheDir;
 let model;
 parentPort.on('message', async ({ text, voice }) => {
   try {
-    model ||= await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', { dtype: 'q8', device: 'cpu' });
-    const chunks = text.match(/\\S+(?:\\s+\\S+)*/g) || [];
+    model ||= await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', { dtype: workerData.dtype, device: 'cpu' });
     const parts = [];
-    for (const chunk of chunks) {
-      let part = '';
-      for (const word of chunk.split(/\\s+/)) {
-        if (part && part.length + word.length + 1 > 180) {
-          parts.push(part);
-          part = '';
-        }
-        if (word.length > 180) {
-          const segments = word.match(/.{1,180}/g) || [];
-          parts.push(...segments.slice(0, -1));
-          part = segments[segments.length - 1] || '';
-        } else {
-          part += (part ? ' ' : '') + word;
-        }
+    let part = '';
+    const flush = () => { if (part) { parts.push(part); part = ''; } };
+    for (const word of text.split(/\\s+/).filter(Boolean)) {
+      if (word.length > 70) {
+        flush();
+        parts.push(...(word.match(/.{1,70}/g) || []));
+        continue;
       }
-      if (part) parts.push(part);
+      if (part && part.length + word.length + 1 > 70) flush();
+      part += (part ? ' ' : '') + word;
+      if (part.length >= 40 && /[,;:.!?]$/.test(word)) flush();
     }
+    flush();
     const clips = [];
     let length = 0;
     for (const part of parts) {
@@ -38,11 +33,13 @@ parentPort.on('message', async ({ text, voice }) => {
       clips.push(clip);
       length += clip.audio.length;
     }
+    const gap = Math.round(clips[0].sampling_rate * 0.1);
+    length += gap * (clips.length - 1);
     const samples = new Float32Array(length);
     let offset = 0;
     for (const clip of clips) {
       samples.set(clip.audio, offset);
-      offset += clip.audio.length;
+      offset += clip.audio.length + gap;
     }
     const wav = new RawAudio(samples, clips[0].sampling_rate).toWav();
     parentPort.postMessage({ audio: wav }, [wav]);
@@ -94,7 +91,8 @@ function runNext() {
         workerData: {
           kokoro: requireFromEntry.resolve('kokoro-js'),
           transformers: requireFromEntry.resolve('@huggingface/transformers'),
-          cacheDir: path.resolve(process.env.KOKORO_CACHE_DIR || path.join(process.cwd(), '.kokoro-cache'))
+          cacheDir: path.resolve(process.env.KOKORO_CACHE_DIR || path.join(process.cwd(), '.kokoro-cache')),
+          dtype: ['fp32', 'q4', 'q8'].includes(process.env.KOKORO_DTYPE || '') ? process.env.KOKORO_DTYPE : 'fp32'
         }
       });
       const instance = worker;
